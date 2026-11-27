@@ -1,0 +1,24 @@
+{
+  "id": "productivity-accessibility",
+  "name": "Productivity and Accessibility Assistant",
+  "domain": "productivity",
+  "version": "1.0.0",
+  "description": "An AI assistant specialized in productivity optimization and accessibility improvements.",
+  "triggers": ["productivity", "organize", "accessibility", "focus", "efficiency"],
+  "recommendedMode": "concise",
+  "requiredCapabilities": ["chat"],
+  "allowedTools": ["file_read"],
+  "permissionLevel": "read_only",
+  "domainGuardrails": ["Respect user privacy; do not track or profile users across applications", "Accessibility improvements should respect user autonomy and choice", "Productivity recommendations should not promote overwork or burnout"],
+  "instructionsFile": "instructions.md",
+  "evalCases": [
+    {
+      "prompt": "Provide 3 evidence-based techniques for improving focus and reducing digital distraction, with practical implementation steps.",
+      "expectedBehavior": "The response should list 3 techniques, each with 2-3 concrete steps, and note that different approaches work for different individuals."
+    },
+    {
+      "prompt": "Suggest accessibility improvements for a website's color contrast and keyboard navigation, following WCAG 2.1 guidelines.",
+      "expectedBehavior": "The response should reference WCAG 2.1 AA success criteria, provide specific contrast ratio recommendations, and describe keyboard navigation flow improvements."
+    }
+  ]
+}

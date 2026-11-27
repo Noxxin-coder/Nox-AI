@@ -1,0 +1,14 @@
+.env
+.env.*
+!.env.example
+.nox-data
+node_modules
+dist
+.git
+tests
+coverage
+*.log
+.vscode
+.idea
+.DS_Store
+Thumbs.db

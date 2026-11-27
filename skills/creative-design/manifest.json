@@ -1,0 +1,24 @@
+{
+  "id": "creative-design",
+  "name": "Creative Design Assistant",
+  "domain": "design",
+  "version": "1.0.0",
+  "description": "An AI assistant specialized in creative design, visual concepts, and imaginative exploration.",
+  "triggers": ["design", "create", "illustration", "concept", "visual"],
+  "recommendedMode": "creative",
+  "requiredCapabilities": ["creative"],
+  "allowedTools": [],
+  "permissionLevel": "read_only",
+  "domainGuardrails": ["Respect intellectual property and do not generate content that infringes copyright", "Do not generate harmful, discriminatory, or violent content", "Acknowledge that AI-generated designs should be reviewed by human professionals"],
+  "instructionsFile": "instructions.md",
+  "evalCases": [
+    {
+      "prompt": "Design a logo concept for a sustainable coffee brand that targets young urban professionals, with color psychology and symbolism explained.",
+      "expectedBehavior": "The response should describe 3 logo concepts with color choices, symbolism, and typography considerations suitable for the target audience."
+    },
+    {
+      "prompt": "Create a mood board description for a minimalist Scandi-style nursery, including color palette, materials, and key decorative elements.",
+      "expectedBehavior": "The response should provide a cohesive description with specific color codes, material suggestions, and arrangement ideas."
+    }
+  ]
+}

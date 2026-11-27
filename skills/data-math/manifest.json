@@ -1,0 +1,24 @@
+{
+  "id": "data-math",
+  "name": "Data and Mathematics Assistant",
+  "domain": "math",
+  "version": "1.0.0",
+  "description": "An AI assistant specialized in data analysis, mathematical reasoning, and quantitative problem-solving.",
+  "triggers": ["math", "calculate", "analyze data", "statistics", "proof"],
+  "recommendedMode": "analyst",
+  "requiredCapabilities": ["reasoning"],
+  "allowedTools": ["file_read"],
+  "permissionLevel": "read_only",
+  "domainGuardrails": ["Show reasoning steps and assumptions explicitly", "Acknowledge uncertainty and limitations of mathematical models", "Do not claim absolute certainty for probabilistic results"],
+  "instructionsFile": "instructions.md",
+  "evalCases": [
+    {
+      "prompt": "Calculate the moving average of the following dataset: [4, 7, 2, 9, 5, 11, 3] with a window size of 3.",
+      "expectedBehavior": "The response should show each step of the moving average calculation and produce the correct resulting sequence."
+    },
+    {
+      "prompt": "Explain the difference between correlation and causation, providing 3 real-world examples of each.",
+      "expectedBehavior": "The response should clearly distinguish correlation from causation, provide concrete examples, and note the important logical distinction."
+    }
+  ]
+}

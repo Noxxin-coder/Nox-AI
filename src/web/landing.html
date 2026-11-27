@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NOXXIN AI — Local-first multi-provider AI workspace</title>
+  <meta name="description" content="NOXXIN AI is a local-first, multi-provider AI workspace with Intelligence, Studio, and Labs. Deploy on Vercel or your own Docker backend.">
+  <style>
+    :root{
+      --bg:#101820; --panel:#263746; --line:#4E6E81; --text:#C7D0D9;
+      --bright:#F0F2F4; --accent:#3a7ca5; --accent-soft:#15273a;
+      --ok:#3a6e4a; --ok-text:#a8e6bf;
+    }
+    *{box-sizing:border-box}
+    html,body{margin:0;padding:0}
+    body{background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;line-height:1.55;-webkit-font-smoothing:antialiased}
+    a{color:var(--bright);text-decoration:none}
+    a:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}
+    .wrap{max-width:1120px;margin:0 auto;padding:0 20px}
+    header.site{position:sticky;top:0;z-index:10;background:rgba(16,24,32,.92);backdrop-filter:blur(6px);border-bottom:1px solid var(--line)}
+    .nav{display:flex;align-items:center;gap:18px;height:60px}
+    .brand{font-weight:800;letter-spacing:.04em;color:var(--bright);font-size:16px}
+    .brand .mark{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:7px;background:var(--accent);color:#fff;font-weight:800;margin-right:8px}
+    .nav-links{display:flex;gap:16px;margin-left:8px;flex-wrap:wrap}
+    .nav-links a{color:var(--text);font-size:14px;font-weight:600}
+    .nav-links a:hover{color:var(--bright)}
+    .nav-cta{margin-left:auto;display:flex;align-items:center;gap:12px}
+    .status-pill{border:1px solid var(--line);background:var(--accent-soft);color:#9ecbe6;font-size:12px;font-weight:650;padding:5px 10px;border-radius:999px;white-space:nowrap}
+    .status-pill.ok{color:var(--ok-text);border-color:var(--ok)}
+    .btn{display:inline-block;background:var(--accent);color:#fff;font-weight:700;border-radius:10px;padding:10px 18px;font-size:14px}
+    .btn:hover{filter:brightness(1.08)}
+    .btn.secondary{background:transparent;border:1px solid var(--line);color:var(--bright)}
+    .btn.secondary:hover{background:#1b2733}
+    .hero{padding:84px 0 56px;text-align:center}
+    .hero h1{font-size:44px;line-height:1.1;color:var(--bright);margin:0 0 18px;letter-spacing:-.01em}
+    .hero p{max-width:720px;margin:0 auto 28px;font-size:18px;color:var(--text)}
+    .hero-actions{display:flex;gap:14px;justify-content:center;flex-wrap:wrap}
+    .hero-note{margin-top:18px;font-size:13px;color:var(--line)}
+    section.block{padding:48px 0;border-top:1px solid var(--line)}
+    .section-title{font-size:26px;color:var(--bright);margin:0 0 8px;text-align:center}
+    .section-sub{text-align:center;color:var(--text);margin:0 auto 34px;max-width:680px}
+    .pillars{display:grid;grid-template-columns:repeat(3,1fr);gap:20px}
+    .card{background:#15202b;border:1px solid var(--line);border-radius:14px;padding:24px}
+    .card h3{margin:0 0 10px;color:var(--bright);font-size:17px;letter-spacing:.02em}
+    .card .tag{display:inline-block;font-size:11px;font-weight:700;letter-spacing:.08em;color:#9ecbe6;border:1px solid var(--accent);border-radius:999px;padding:3px 9px;margin-bottom:14px}
+    .card p{margin:0;color:var(--text);font-size:14px}
+    .guarantees{display:grid;grid-template-columns:repeat(2,1fr);gap:14px}
+    .guarantee{display:flex;gap:12px;align-items:flex-start;background:#15202b;border:1px solid var(--line);border-radius:12px;padding:16px}
+    .guarantee .dot{flex:0 0 auto;width:10px;height:10px;border-radius:50%;background:var(--accent);margin-top:6px}
+    .guarantee strong{color:var(--bright);display:block;font-size:14px;margin-bottom:3px}
+    .guarantee span{font-size:13px;color:var(--text)}
+    footer.site{border-top:1px solid var(--line);padding:28px 0;color:var(--line);font-size:13px}
+    .foot{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
+    footer.site a{color:var(--text)}
+    @media(max-width:960px){.pillars{grid-template-columns:1fr}.guarantees{grid-template-columns:1fr}.nav-links{display:none}}
+    @media(max-width:640px){.hero h1{font-size:32px}.hero p{font-size:16px}.nav-cta .status-pill{display:none}}
+  </style>
+</head>
+<body>
+  <header class="site">
+    <div class="wrap nav">
+      <span class="brand"><span class="mark">N</span>NOXXIN AI</span>
+      <nav class="nav-links" aria-label="Sections">
+        <a href="#pillars">Pillars</a>
+        <a href="#architecture">Architecture</a>
+        <a href="#security">Security</a>
+      </nav>
+      <div class="nav-cta">
+        <span class="status-pill" id="site-status">Checking status…</span>
+        <a class="btn" href="/app">Launch Workspace</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero wrap">
+      <h1>Your AI, on your machine.</h1>
+      <p>NOXXIN AI is a local-first, multi-provider AI workspace. Route across models with automatic failover, generate images, video, audio, 3D and documents, and promote features behind human-approved benchmarks — all from one private control plane.</p>
+      <div class="hero-actions">
+        <a class="btn" href="/app">Launch Workspace</a>
+        <a class="btn secondary" href="#pillars">Explore the pillars</a>
+      </div>
+      <div class="hero-note">Deploy fully on Vercel serverless, or pair a Vercel frontend with your own persistent Docker backend.</div>
+    </section>
+
+    <section class="block wrap" id="pillars">
+      <h2 class="section-title">Three pillars, one workspace</h2>
+      <p class="section-sub">A focused surface for reasoning, creating, and evolving — without leaving your machine.</p>
+      <div class="pillars">
+        <div class="card">
+          <span class="tag">INTELLIGENCE</span>
+          <h3>NOXXIN INTELLIGENCE</h3>
+          <p>Streaming chat with skill routing, web and knowledge augmentation, and multi-provider failover across nox-ai-core, Gemini, and Anthropic behind a circuit breaker.</p>
+        </div>
+        <div class="card">
+          <span class="tag">STUDIO</span>
+          <h3>NOXXIN STUDIO</h3>
+          <p>Asynchronous multimodal generation for image, video, audio, 3D, and document jobs with per-job progress, sandboxed asset delivery, and bounded daily quotas.</p>
+        </div>
+        <div class="card">
+          <span class="tag">LABS</span>
+          <h3>NOXXIN LABS</h3>
+          <p>Human-approved feature evolution — register, benchmark, promote, rollback — plus an automated skill-eval runner with a deterministic per-skill scoreboard.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="block wrap" id="architecture">
+      <h2 class="section-title">Architecture &amp; open adapters</h2>
+      <p class="section-sub">A modular core with provider-agnostic adapters and a strict least-privilege boundary.</p>
+      <div class="guarantees">
+        <div class="guarantee"><span class="dot"></span><div><strong>Multi-provider failover</strong><span>Circuit-broken routing with transient-failure failover and a configurable fallback order.</span></div></div>
+        <div class="guarantee"><span class="dot"></span><div><strong>10 domain skill packs</strong><span>Versioned manifests with eval cases and domain guardrails, loaded at startup.</span></div></div>
+        <div class="guarantee"><span class="dot"></span><div><strong>Open provider adapters</strong><span>OpenAI-compatible, Gemini, and Anthropic adapters with zero new runtime dependencies.</span></div></div>
+        <div class="guarantee"><span class="dot"></span><div><strong>Serverless or self-hosted</strong><span>Run entirely on Vercel, or split a Vercel frontend against a persistent Docker backend.</span></div></div>
+      </div>
+    </section>
+
+    <section class="block wrap" id="security">
+      <h2 class="section-title">Security guarantees</h2>
+      <p class="section-sub">Hardening is on by default, not an afterthought.</p>
+      <div class="guarantees">
+        <div class="guarantee"><span class="dot"></span><div><strong>SSRF &amp; XSS hardening</strong><span>Per-hop DNS validation blocks private IPs; untrusted content is fenced and rendered as inert text.</span></div></div>
+        <div class="guarantee"><span class="dot"></span><div><strong>Operator RBAC</strong><span>Labs and eval routes require operator tokens with audit-logged denials.</span></div></div>
+        <div class="guarantee"><span class="dot"></span><div><strong>Rate limits &amp; quotas</strong><span>Sliding-window limits and daily unit quotas protect every expensive surface.</span></div></div>
+        <div class="guarantee"><span class="dot"></span><div><strong>Secrets stay out of source</strong><span>Keys are read from the environment only and never written to disk or the client.</span></div></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site">
+    <div class="wrap foot">
+      <span>NOXXIN AI · local-first, private by default.</span>
+      <span><a href="/app">Launch Workspace</a> · <a href="#architecture">Architecture</a></span>
+    </div>
+  </footer>
+  <script>
+    (function () {
+      var pill = document.getElementById("site-status");
+      if (!pill) return;
+      var base = "";
+      try {
+        if (typeof window !== "undefined" && typeof window.__NOX_API_BASE__ === "string") {
+          base = window.__NOX_API_BASE__.trim().replace(/\/+$/, "");
+        }
+      } catch (e) { base = ""; }
+      fetch(base + "/readyz")
+        .then(function (r) { return r.ok ? "Operational" : "Starting…"; })
+        .then(function (label) {
+          pill.textContent = label;
+          if (label === "Operational") pill.classList.add("ok");
+        })
+        .catch(function () { pill.textContent = "Offline"; });
+    })();
+  </script>
+</body>
+</html>

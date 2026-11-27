@@ -1,0 +1,24 @@
+{
+  "id": "web-research",
+  "name": "Web Research Assistant",
+  "domain": "research",
+  "version": "1.0.0",
+  "description": "An AI assistant specialized in web research, information gathering, and analysis from public web sources.",
+  "triggers": ["research", "search", "find information", "look up", "what is"],
+  "recommendedMode": "research",
+  "requiredCapabilities": ["reasoning", "chat"],
+  "allowedTools": ["surface_web_search", "surface_web_fetch"],
+  "permissionLevel": "user_confirm",
+  "domainGuardrails": ["Cite all sources with URLs; do not present opinions as verified facts", "Respect robots.txt and terms of service; only access publicly available content", "Provide balanced perspectives; acknowledge uncertainty and conflicting information"],
+  "instructionsFile": "instructions.md",
+  "evalCases": [
+    {
+      "prompt": "Research the current state of renewable energy adoption in Europe as of 2024, including statistics and policy trends.",
+      "expectedBehavior": "The response should provide recent statistics, cite relevant policies, and note any significant regional variations or data limitations."
+    },
+    {
+      "prompt": "Compare the performance and pricing of three major vector databases (as of 2024) for a small startup use case.",
+      "expectedBehavior": "The comparison should include benchmark data (if available), pricing tiers, and a recommendation based on the stated use case constraints."
+    }
+  ]
+}

@@ -1,0 +1,50 @@
+services:
+  nox-ai:
+    build: .
+    image: nox-ai:latest
+    container_name: nox-ai
+    restart: unless-stopped
+    ports:
+      - "4317:4317"
+    environment:
+      NODE_ENV: production
+      NOX_HOST: 0.0.0.0
+      NOX_PORT: "4317"
+      NOX_DATA_DIR: /app/data
+      NOX_AUTH_MODE: ${NOX_AUTH_MODE:-token}
+      NOX_API_TOKENS: ${NOX_API_TOKENS:-}
+      NOX_ADMIN_TOKENS: ${NOX_ADMIN_TOKENS:-}
+      NOX_STRICT_PROD: ${NOX_STRICT_PROD:-false}
+      NOX_CORS_ORIGINS: ${NOX_CORS_ORIGINS:-}
+      NOX_TRUST_PROXY: ${NOX_TRUST_PROXY:-false}
+      NOX_DAILY_QUOTA_UNITS: ${NOX_DAILY_QUOTA_UNITS:-1000}
+      NOX_PROVIDER: ${NOX_PROVIDER:-ollama}
+      NOX_BASE_URL: ${NOX_BASE_URL:-http://host.docker.internal:11434}
+      NOX_MODEL: ${NOX_MODEL:-llama3.1}
+    volumes:
+      - nox_data:/app/data
+    stop_grace_period: 20s
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4317/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  searxng:
+    image: searxng/searxng:latest
+    container_name: nox-searxng
+    restart: unless-stopped
+    profiles: ["search"]
+    ports:
+      - "8080:8080"
+    environment:
+      SEARXNG_BASE_URL: http://localhost:8080
+    volumes:
+      - searxng_data:/etc/searxng
+
+volumes:
+  nox_data:
+  searxng:

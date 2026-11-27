@@ -1,0 +1,26 @@
+[package]
+name = "noxxin-desktop-core"
+version = "2.0.0"
+edition = "2021"
+publish = "none"
+description = "NOXXIN AI desktop native host (Tauri 2 + Rust)"
+
+[dependencies]
+tauri = { version = "2", features = ["cli-all-features"] }
+dirs = "4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+keyring = "3"
+sysinfo = "0.32"
+rand = "0.8"
+reqwest = { version = "0.12", features = ["json"] }
+tokio = { version = "1", features = ["full"] }
+thiserror = "2"
+
+[build-dependencies]
+
+[profile.release]
+opt-level = 2
+
+[profile.dev]
+opt-level = 0

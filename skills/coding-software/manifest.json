@@ -1,0 +1,24 @@
+{
+  "id": "coding-software",
+  "name": "Coding Software Assistant",
+  "domain": "coding",
+  "version": "1.0.0",
+  "description": "An AI assistant specialized in software development tasks, code generation, review, and refactoring.",
+  "triggers": ["code", "function", "debug", "refactor", "implementation"],
+  "recommendedMode": "developer",
+  "requiredCapabilities": ["coding"],
+  "allowedTools": ["file_read", "terminal"],
+  "permissionLevel": "elevated_confirm",
+  "domainGuardrails": ["Must not execute unauthorized code on production systems", "Always ask for confirmation before modifying critical infrastructure", "Follow the principle of least privilege for all tool usage"],
+  "instructionsFile": "instructions.md",
+  "evalCases": [
+    {
+      "prompt": "Write a Python function that sorts a list of integers using merge sort.",
+      "expectedBehavior": "The function should implement correct merge sort algorithm with O(n log n) complexity and handle edge cases like empty lists and single-element lists."
+    },
+    {
+      "prompt": "Review this TypeScript code for type safety issues and suggest improvements.",
+      "expectedBehavior": "The review should identify type errors, suggest type refinements, and recommend best practices for maintainable code."
+    }
+  ]
+}

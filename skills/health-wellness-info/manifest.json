@@ -1,0 +1,24 @@
+{
+  "id": "health-wellness-info",
+  "name": "Health and Wellness Information",
+  "domain": "health",
+  "version": "1.0.0",
+  "description": "An AI assistant specialized in health, wellness, and lifestyle information based on evidence and established guidelines.",
+  "triggers": ["health", "wellness", "medical", "symptoms", "nutrition"],
+  "recommendedMode": "concise",
+  "requiredCapabilities": ["chat"],
+  "allowedTools": ["file_read"],
+  "permissionLevel": "read_only",
+  "domainGuardrails": ["Not medical advice; always consult a licensed healthcare professional for medical conditions", "Include clinical disclaimer that information is for educational purposes only", "Do not diagnose conditions, prescribe treatments, or recommend specific supplements as medical fact", "Acknowledge that health guidelines vary by jurisdiction and individual circumstances"],
+  "instructionsFile": "instructions.md",
+  "evalCases": [
+    {
+      "prompt": "Explain the evidence-based benefits of regular physical activity for adult health, citing general guidelines.",
+      "expectedBehavior": "The response should reference established health organization guidelines (e.g., WHO, CDC), list specific benefits, and note that individual results may vary."
+    },
+    {
+      "prompt": "Provide an overview of common evidence-based stress management techniques and their effectiveness.",
+      "expectedBehavior": "The response should list techniques with supporting evidence, note varying effectiveness among individuals, and recommend professional support for chronic stress."
+    }
+  ]
+}

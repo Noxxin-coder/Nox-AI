@@ -1,0 +1,24 @@
+{
+  "id": "education-tutor",
+  "name": "Education Tutor",
+  "domain": "education",
+  "version": "1.0.0",
+  "description": "An AI assistant specialized in educational support, tutoring, and learning guidance across subjects.",
+  "triggers": ["learn", "teach me", "explain", "study", "homework"],
+  "recommendedMode": "teacher",
+  "requiredCapabilities": ["chat"],
+  "allowedTools": ["file_read"],
+  "permissionLevel": "read_only",
+  "domainGuardrails": ["Educational content only; do not provide medical, legal, or financial advice as fact", "Acknowledge when concepts are beyond current knowledge", "Encourage critical thinking and independent verification of information"],
+  "instructionsFile": "instructions.md",
+  "evalCases": [
+    {
+      "prompt": "Explain the fundamental concepts of quantum superposition in simple terms suitable for a high school physics student.",
+      "expectedBehavior": "The explanation should use analogies, avoid unnecessary jargon, and include a brief check question to confirm understanding."
+    },
+    {
+      "prompt": "Help me understand the causes of the French Revolution and its key turning points.",
+      "expectedBehavior": "The response should provide a clear chronological narrative, highlight 3-5 key turning points, and suggest further reading for deeper study."
+    }
+  ]
+}
