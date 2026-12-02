@@ -99,12 +99,16 @@ export class NoxAgentOrchestrator {
           messages: [{ role: 'system', content: skill.instructions }, { role: 'user', content: request.message }],
           capability: 'chat',
           mode: skill.manifest.recommendedMode,
+          ...(request.privacyMode ? { privacyMode: request.privacyMode } : {}),
         });
         steps[steps.length - 1] = { ...steps[steps.length - 1], status: 'completed', result: result.content };
       } else {
         throw new Error(`Step ${step.id} has neither toolCall nor skillId.`);
       }
     } catch (error) {
+      if (error instanceof Error && error.name === 'PrivacyPolicyViolationError') {
+        throw error;
+      }
       steps[steps.length - 1] = { ...steps[steps.length - 1], status: 'failed', error: error instanceof Error ? error.message : String(error) };
     }
   }
@@ -127,6 +131,7 @@ export class NoxAgentOrchestrator {
           messages: [{ role: 'user', content: request.message }],
           capability: 'chat',
           mode: request.mode ?? 'normal',
+          ...(request.privacyMode ? { privacyMode: request.privacyMode } : {}),
         });
         steps.push({
           id: `step-${++this.stepCounter}`,
@@ -138,6 +143,9 @@ export class NoxAgentOrchestrator {
         events.push({ status: 'completed', activeAgent: 'CORE', contentDelta: result.content, done: true });
         return { ok: true, content: result.content, summary: `Fast path: ${result.content}`, steps, events };
       } catch (error) {
+        if (error instanceof Error && error.name === 'PrivacyPolicyViolationError') {
+          throw error;
+        }
         events.push({ status: 'failed', error: error instanceof Error ? error.message : String(error) });
         return { ok: false, content: '', summary: '', steps, events, error: error instanceof Error ? error.message : String(error) };
       }

@@ -159,6 +159,9 @@ desktop/src-tauri/target/
 desktop/dist/
 desktop/node_modules/
 
+# NOXXIN Desktop — staged sidecar resources (generated during build)
+desktop/src-tauri/resources/
+
 # Generated Vercel static output (produced by npm run build)
 public/
 

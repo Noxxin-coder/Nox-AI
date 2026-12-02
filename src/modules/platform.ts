@@ -2,9 +2,39 @@ import { resolve } from 'node:path';
 import { existsSync } from 'node:fs';
 import { CoreRouter, NoxAiOpenAiAdapter, GeminiProviderAdapter, AnthropicProviderAdapter, type ProviderRegistration } from './core_router/index.js';
 import { FileSystemSkillLoader, SkillRegistry, type LoadedSkill } from './skill_registry/index.js';
-import { ToolGateway, createWebTools, type WebToolsOptions } from './tool_gateway/index.js';
+import { ToolGateway, createWebTools, McpClientManager, type WebToolsOptions } from './tool_gateway/index.js';
+import { DeepResearchEngine } from './web_research/index.js';
+import { ControlEngine } from './control_engine/index.js';
+import { DataAnalyzer } from './data_studio/index.js';
+import { PluginRegistry } from './plugins/index.js';
 import { InMemoryPartitionedMemoryStore, PartitionedMemoryStore, PersistentPartitionedMemoryStore, HybridRagEngine, OpenAiCompatibleEmbeddingAdapter, type RagSearchResult, type RagDocument, type EmbeddingProviderAdapter } from './memory_system/index.js';
-import { NoxAgentOrchestrator, type AgentBudgets } from './agent_orchestrator/index.js';
+import { SqliteMemoryEngine } from './memory_system/sqlite_memory_engine.js';
+import {
+  ConversationBranchStore,
+  allocateContextBudget,
+  estimateTokens,
+  extractArtifacts,
+  type AttachmentRecord,
+  type ArtifactRecord,
+  type ContextBudgetAllocation,
+  type MessageRecord,
+} from './conversations/index.js';
+import {
+  HardwareProfiler,
+  ModelRecommender,
+  LocalRuntimeManager,
+  FinOpsLedger,
+  estimateCostUsd,
+  isLocalProvider,
+  type HardwareProfile,
+  type ModelRecommendation,
+  type DetectRuntimesResult,
+  type BenchmarkResult,
+  type FinOpsSummary,
+  type BudgetLimits,
+  type PrivacyMode,
+} from './local_models/index.js';
+import { NoxAgentOrchestrator, PrimeDagOrchestrator, type AgentBudgets } from './agent_orchestrator/index.js';
 import { createAuditLogger, type AuditLogger, PersistentAuditLogger } from './security_guard/index.js';
 import {
   InMemoryQuotaManager,
@@ -80,6 +110,7 @@ export interface PlatformChatRequest {
   readonly enableWebSearch?: boolean;
   readonly enableKnowledgeRag?: boolean;
   readonly providerId?: string;
+  readonly privacyMode?: PrivacyMode;
 }
 
 export type PlatformStreamEvent =
@@ -128,11 +159,42 @@ export interface PlatformChatResult {
   readonly ragSearchMode: 'hybrid' | 'bm25';
 }
 
+export interface PlatformConversationStreamRequest extends PlatformChatRequest {
+  readonly parentMessageId?: string | null;
+  readonly attachments?: readonly AttachmentRecord[];
+  readonly maxContextTokens?: number;
+  readonly signal?: AbortSignal;
+}
+
+export type PlatformConversationStreamEvent =
+  | { readonly type: 'context_budget'; readonly budget: ContextBudgetAllocation }
+  | { readonly type: 'user_message'; readonly message: MessageRecord }
+  | { readonly type: 'status'; readonly status: string }
+  | { readonly type: 'active_skill'; readonly skillId: string | null }
+  | { readonly type: 'rag_citations'; readonly citations: readonly unknown[] }
+  | { readonly type: 'web_citations'; readonly citations: readonly unknown[] }
+  | { readonly type: 'content_delta'; readonly delta: string }
+  | { readonly type: 'artifacts'; readonly artifacts: readonly ArtifactRecord[] }
+  | {
+      readonly type: 'done';
+      readonly message: MessageRecord;
+      readonly content: string;
+      readonly providerId: string;
+      readonly model: string;
+      readonly fallbackUsed: boolean;
+      readonly tokensIn: number;
+      readonly tokensOut: number;
+      readonly costUsd: number;
+    }
+  | { readonly type: 'error'; readonly message: string };
+
 export interface NoxPlatform {
   readonly coreRouter: CoreRouter;
   readonly skillRegistry: SkillRegistry;
   readonly toolGateway: ToolGateway;
   readonly memory: PartitionedMemoryStore;
+  readonly memoryEngine: SqliteMemoryEngine;
+  readonly conversationStore: ConversationBranchStore;
   readonly orchestrator: NoxAgentOrchestrator;
   readonly evolution: EvolutionManager;
   readonly labs: EvolutionRegistry;
@@ -144,10 +206,26 @@ export interface NoxPlatform {
   readonly quotaManager: QuotaManager;
   readonly evalStore: EvalRunStore;
   readonly evalRunner: SkillEvalRunner;
+  readonly hardwareProfiler: HardwareProfiler;
+  readonly modelRecommender: ModelRecommender;
+  readonly localRuntimeManager: LocalRuntimeManager;
+  readonly finopsLedger: FinOpsLedger;
+  readonly mcpClient: McpClientManager;
+  readonly deepResearch: DeepResearchEngine;
+  readonly primeOrchestrator: PrimeDagOrchestrator;
+  readonly controlEngine: ControlEngine;
+  readonly dataAnalyzer: DataAnalyzer;
+  readonly pluginRegistry: PluginRegistry;
   readonly status: () => PlatformStatus;
   readonly chat: (request: PlatformChatRequest) => Promise<PlatformChatResult>;
   readonly listProviders: () => PlatformProviderInfo[];
   readonly chatStream: (request: PlatformChatRequest) => AsyncGenerator<PlatformStreamEvent>;
+  readonly streamConversationMessage: (
+    userId: string,
+    conversationId: string,
+    request: PlatformConversationStreamRequest,
+  ) => AsyncGenerator<PlatformConversationStreamEvent>;
+  readonly close: () => void;
 }
 
 function resolveSkillsDir(explicit?: string): string {
@@ -246,6 +324,13 @@ const auditLogger: AuditLogger = options.auditLogger ?? (persistenceEnabled ? ne
     ? new PersistentPartitionedMemoryStore({ dataDir: options.dataDir! })
     : new InMemoryPartitionedMemoryStore();
 
+  const memoryEngine = new SqliteMemoryEngine({
+    dataDir: persistenceEnabled ? options.dataDir! : undefined,
+    embeddingModel: 'local-stub',
+    embeddingDimensions: 384,
+  });
+  memoryEngine.open();
+
   const evolutionRegistry = persistenceEnabled
     ? new PersistentEvolutionRegistry({ dataDir: options.dataDir! })
     : new InMemoryEvolutionRegistry();
@@ -295,6 +380,37 @@ const auditLogger: AuditLogger = options.auditLogger ?? (persistenceEnabled ? ne
 
   const authMode: 'local' | 'token' = (options.authMode ?? process.env.NOX_AUTH_MODE ?? 'local').toLowerCase() === 'token' ? 'token' : 'local';
 
+  // ── M4: Hardware-aware local model intelligence ──────────────────────────
+  const hardwareProfiler = new HardwareProfiler();
+  const modelRecommender = new ModelRecommender();
+  const localRuntimeManager = new LocalRuntimeManager();
+  const finopsLedger = new FinOpsLedger(persistenceEnabled ? { driver: memoryEngine.driver } : {});
+  finopsLedger.open();
+
+  // ── M5: Branching conversations & context budget ─────────────────────────
+  const conversationStore = new ConversationBranchStore(persistenceEnabled ? { driver: memoryEngine.driver } : {});
+  conversationStore.open();
+
+  // ── M6/M7: MCP client, Deep Research & NOXXIN PRIME DAG ─────────────────
+  const mcpClient = new McpClientManager(persistenceEnabled ? { driver: memoryEngine.driver } : {});
+  mcpClient.open();
+  const deepResearch = new DeepResearchEngine({
+    ...(persistenceEnabled ? { driver: memoryEngine.driver } : {}),
+    toolGateway,
+  });
+  deepResearch.open();
+  const primeOrchestrator = new PrimeDagOrchestrator(persistenceEnabled ? { driver: memoryEngine.driver } : {});
+  primeOrchestrator.open();
+
+  // ── M8/M9: NOXXIN CONTROL & Data Analyzer ───────────────────────────────
+  const controlEngine = new ControlEngine(persistenceEnabled ? { driver: memoryEngine.driver } : {});
+  controlEngine.open();
+  const dataAnalyzer = new DataAnalyzer();
+
+  // ── M11: Declarative Plugin SDK Registry ────────────────────────────────
+  const pluginRegistry = new PluginRegistry(persistenceEnabled ? { driver: memoryEngine.driver } : {});
+  pluginRegistry.open();
+
   const budgets: AgentBudgets = {
     maxSteps: options.budgets?.maxSteps ?? 10,
     maxParallelTasks: options.budgets?.maxParallelTasks ?? 3,
@@ -336,6 +452,15 @@ const auditLogger: AuditLogger = options.auditLogger ?? (persistenceEnabled ? ne
         { name: 'skill_registry', ready: skillRegistry.listSkills().length > 0 },
         { name: 'tool_gateway', ready: toolGateway.listTools().length > 0 },
         { name: 'memory_system', ready: true },
+        { name: 'sqlite_memory', ready: memoryEngine.initialized },
+        { name: 'conversations', ready: true },
+        { name: 'local_models', ready: true },
+        { name: 'mcp_client', ready: true },
+        { name: 'deep_research', ready: true },
+        { name: 'prime_orchestrator', ready: true },
+        { name: 'control_engine', ready: true },
+        { name: 'data_studio', ready: true },
+        { name: 'plugins', ready: true },
         { name: 'studio_pipeline', ready: true },
         { name: 'labs_evolution', ready: true },
         { name: 'agent_orchestrator', ready: true },
@@ -435,12 +560,52 @@ const auditLogger: AuditLogger = options.auditLogger ?? (persistenceEnabled ? ne
       }
     }
 
+    const finopsUser = request.userId ?? 'default';
+    const privacyMode: PrivacyMode = request.privacyMode ?? 'hybrid';
+    let resolvedProviderId = request.providerId;
+    if (!resolvedProviderId) {
+      try {
+        const routed = await coreRouter.route('chat', privacyMode);
+        resolvedProviderId = routed.id;
+      } catch (error) {
+        if (error instanceof Error && error.name === 'PrivacyPolicyViolationError') throw error;
+      }
+    }
+    const providerId = resolvedProviderId ?? 'nox-ai-core';
+    try {
+      finopsLedger.checkBudget(finopsUser, providerId, privacyMode);
+    } catch (error) {
+      if (error instanceof Error && error.name === 'BudgetExceededError') throw error;
+      // Non-fatal: never break chat on ledger errors.
+    }
+
+    const chatStart = Date.now();
     const result = await orchestrator.run({
       message: effectiveMessage,
       mode: request.mode ?? 'normal',
       forceComplex: false,
       userId: request.userId,
+      privacyMode,
     });
+
+    try {
+      const tokensIn = Math.ceil(request.message.length / 4);
+      const tokensOut = Math.ceil((result.content ?? '').length / 4);
+      const latencyMs = Date.now() - chatStart;
+      finopsLedger.record({
+        userId: finopsUser,
+        providerId,
+        modelId: providerId,
+        privacyMode,
+        tokensIn,
+        tokensOut,
+        estimatedCostUsd: estimateCostUsd(providerId, tokensIn, tokensOut),
+        latencyMs,
+        tokensPerSec: latencyMs > 0 ? Math.round((tokensOut / latencyMs) * 1000 * 10) / 10 : 0,
+      });
+    } catch {
+      // Non-fatal: usage recording must never break chat.
+    }
 
     const traceSummary = (result.events ?? []).map((event: unknown) => {
       const e = event as Record<string, unknown>;
@@ -476,6 +641,20 @@ const auditLogger: AuditLogger = options.auditLogger ?? (persistenceEnabled ? ne
   };
 
   const chatStream = async function* (request: PlatformChatRequest): AsyncGenerator<PlatformStreamEvent> {
+    const streamUser = request.userId ?? 'default';
+    const streamPrivacy: PrivacyMode = request.privacyMode ?? 'hybrid';
+    let resolvedStreamProvider = request.providerId;
+    if (!resolvedStreamProvider) {
+      try {
+        const routed = await coreRouter.route('chat', streamPrivacy);
+        resolvedStreamProvider = routed.id;
+      } catch (error) {
+        if (error instanceof Error && error.name === 'PrivacyPolicyViolationError') throw error;
+      }
+    }
+    const streamProvider = resolvedStreamProvider ?? 'nox-ai-core';
+    finopsLedger.checkBudget(streamUser, streamProvider, streamPrivacy);
+
     yield { type: 'status', status: 'thinking' };
 
     let activeSkillId: string | null = null;
@@ -517,8 +696,11 @@ const auditLogger: AuditLogger = options.auditLogger ?? (persistenceEnabled ? ne
       messages: [{ role: 'user' as const, content: effectiveMessage }],
       capability: 'chat' as const,
       mode: request.mode ?? 'normal',
+      privacyMode: request.privacyMode ?? 'hybrid' as PrivacyMode,
       ...(request.providerId ? { providerId: request.providerId } : {}),
     };
+
+    const streamStart = Date.now();
 
     try {
       const deltas: string[] = [];
@@ -530,10 +712,245 @@ const auditLogger: AuditLogger = options.auditLogger ?? (persistenceEnabled ? ne
       } else if (result.content) {
         yield { type: 'content_delta', delta: result.content };
       }
+      try {
+        const tokensIn = Math.ceil(request.message.length / 4);
+        const tokensOut = Math.ceil((result.content ?? '').length / 4);
+        const latencyMs = Date.now() - streamStart;
+        finopsLedger.record({
+          userId: streamUser,
+          providerId: result.providerId,
+          modelId: result.model,
+          privacyMode: streamPrivacy,
+          tokensIn,
+          tokensOut,
+          estimatedCostUsd: estimateCostUsd(result.providerId, tokensIn, tokensOut),
+          latencyMs,
+          tokensPerSec: latencyMs > 0 ? Math.round((tokensOut / latencyMs) * 1000 * 10) / 10 : 0,
+        });
+      } catch {
+        // Non-fatal usage recording.
+      }
       yield { type: 'done', content: result.content, providerId: result.providerId, fallbackUsed: result.fallbackUsed };
     } catch (error) {
       yield { type: 'error', message: error instanceof Error ? error.message : 'Streaming failed.' };
     }
+  };
+
+  const streamConversationMessage = async function* (
+    userId: string,
+    conversationId: string,
+    request: PlatformConversationStreamRequest,
+  ): AsyncGenerator<PlatformConversationStreamEvent> {
+    const thread = conversationStore.getConversation(userId, conversationId);
+    if (!thread) {
+      throw new Error(`Conversation "${conversationId}" not found.`);
+    }
+
+    const privacyMode: PrivacyMode = request.privacyMode ?? thread.conversation.privacyMode ?? 'hybrid';
+    let resolvedProvider = request.providerId;
+    if (!resolvedProvider) {
+      try {
+        const routed = await coreRouter.route('chat', privacyMode);
+        resolvedProvider = routed.id;
+      } catch (error) {
+        if (error instanceof Error && error.name === 'PrivacyPolicyViolationError') throw error;
+      }
+    }
+    const targetProvider = resolvedProvider ?? 'nox-ai-core';
+    finopsLedger.checkBudget(userId, targetProvider, privacyMode);
+
+    let activeSkillId: string | null = null;
+    let skillSystemPrompt = '';
+    if (request.skillId && request.skillId !== 'auto') {
+      const skill = skillRegistry.getSkill(request.skillId);
+      if (skill) {
+        activeSkillId = skill.manifest.id;
+        skillSystemPrompt = skill.instructions;
+      }
+    } else {
+      const match = skillRegistry.matchIntent(request.message);
+      if (match) {
+        activeSkillId = match.skill.manifest.id;
+        skillSystemPrompt = match.skill.instructions;
+      }
+    }
+
+    const webCitations: Array<{ url: string; title: string }> = [];
+    if (request.enableWebSearch && toolGateway.hasTool('surface_web_search')) {
+      try {
+        const result = await toolGateway.execute(
+          'surface_web_search',
+          { query: request.message, maxResults: 5 },
+          { userId, approved: true },
+        );
+        if (result.success) {
+          const parsed = JSON.parse(String(result.output)) as { results: Array<{ url: string; title: string }> };
+          for (const item of parsed.results ?? []) webCitations.push({ url: item.url, title: item.title });
+        }
+      } catch { /* no search */ }
+    }
+
+    const memoryChunks: string[] = [];
+    const ragCitations: unknown[] = [];
+    if (request.enableKnowledgeRag) {
+      try {
+        const memHits = memoryEngine.search({ userId, query: request.message, limit: 5 });
+        for (const m of memHits) memoryChunks.push(m.content);
+      } catch { /* ignore */ }
+      if (knowledgeRagEnabled) {
+        try {
+          const searchResult = await ragEngine.search(userId, request.message);
+          for (const r of searchResult.results) {
+            memoryChunks.push(r.safeContext);
+            ragCitations.push({ documentId: r.documentId, title: r.title, score: r.score });
+          }
+        } catch { /* no rag */ }
+      }
+    }
+
+    // Restrict history up to parentMessageId if supplied
+    let historyMessages = thread.messages;
+    if (request.parentMessageId) {
+      const idx = thread.messages.findIndex((m) => m.id === request.parentMessageId);
+      if (idx >= 0) historyMessages = thread.messages.slice(0, idx + 1);
+    }
+
+    const budget = allocateContextBudget({
+      maxContextTokens: request.maxContextTokens ?? 8192,
+      systemPrompt: skillSystemPrompt,
+      attachments: request.attachments,
+      memoryChunks,
+      history: historyMessages.map((m) => ({ id: m.id, role: m.role, content: m.content })),
+      currentMessage: request.message,
+    });
+
+    const userMsg = conversationStore.appendMessage(userId, conversationId, {
+      role: 'user',
+      content: request.message,
+      parentMessageId: request.parentMessageId,
+      attachments: request.attachments,
+      tokensIn: budget.buckets.currentMessageTokens,
+    });
+    if (!userMsg) {
+      throw new Error(`Conversation "${conversationId}" not found.`);
+    }
+
+    yield { type: 'context_budget', budget };
+    yield { type: 'user_message', message: userMsg };
+    yield { type: 'status', status: 'thinking' };
+    yield { type: 'active_skill', skillId: activeSkillId };
+    if (webCitations.length > 0) yield { type: 'web_citations', citations: webCitations };
+    if (ragCitations.length > 0) yield { type: 'rag_citations', citations: ragCitations };
+
+    // Async token queue so tokens stream incrementally as onToken fires
+    const queue: string[] = [];
+    let notifyNext: (() => void) | null = null;
+    let streamDone = false;
+    let streamResult: Awaited<ReturnType<typeof coreRouter.stream>> | null = null;
+    let streamError: unknown = null;
+
+    const streamStart = Date.now();
+    const completionPromise = coreRouter.stream(
+      {
+        messages: budget.promptMessages,
+        capability: 'chat',
+        mode: request.mode ?? 'normal',
+        privacyMode,
+        signal: request.signal,
+        ...(request.providerId ? { providerId: request.providerId } : {}),
+      },
+      (token) => {
+        if (token) {
+          queue.push(token);
+          if (notifyNext) {
+            const wake = notifyNext;
+            notifyNext = null;
+            wake();
+          }
+        }
+      },
+    ).then((res) => {
+      streamResult = res;
+    }).catch((err) => {
+      streamError = err;
+    }).finally(() => {
+      streamDone = true;
+      if (notifyNext) {
+        const wake = notifyNext;
+        notifyNext = null;
+        wake();
+      }
+    });
+
+    while (!streamDone || queue.length > 0) {
+      if (queue.length > 0) {
+        const delta = queue.shift()!;
+        yield { type: 'content_delta', delta };
+      } else if (!streamDone) {
+        await new Promise<void>((resolveWait) => {
+          notifyNext = resolveWait;
+        });
+      }
+    }
+    await completionPromise;
+
+    if (streamError) {
+      const msg = streamError instanceof Error ? streamError.message : 'Streaming failed.';
+      yield { type: 'error', message: msg };
+      return;
+    }
+
+    const finalResult = streamResult!;
+    const content = finalResult.content ?? '';
+    const artifacts = extractArtifacts(content);
+    if (artifacts.length > 0) {
+      yield { type: 'artifacts', artifacts };
+    }
+
+    const tokensIn = budget.usedTokens;
+    const tokensOut = estimateTokens(content);
+    const latencyMs = Date.now() - streamStart;
+    const costUsd = estimateCostUsd(finalResult.providerId, tokensIn, tokensOut);
+
+    try {
+      finopsLedger.record({
+        userId,
+        workspaceId: thread.conversation.workspaceId,
+        providerId: finalResult.providerId,
+        modelId: finalResult.model,
+        privacyMode,
+        tokensIn,
+        tokensOut,
+        estimatedCostUsd: costUsd,
+        latencyMs,
+        tokensPerSec: latencyMs > 0 ? Math.round((tokensOut / latencyMs) * 1000 * 10) / 10 : 0,
+      });
+    } catch { /* non-fatal */ }
+
+    const assistantMsg = conversationStore.appendMessage(userId, conversationId, {
+      role: 'assistant',
+      content,
+      parentMessageId: userMsg.id,
+      artifacts,
+      modelId: finalResult.model,
+      providerId: finalResult.providerId,
+      tokensIn,
+      tokensOut,
+      costUsd,
+      citations: [...webCitations, ...ragCitations],
+    })!;
+
+    yield {
+      type: 'done',
+      message: assistantMsg,
+      content,
+      providerId: finalResult.providerId,
+      model: finalResult.model,
+      fallbackUsed: finalResult.fallbackUsed,
+      tokensIn,
+      tokensOut,
+      costUsd,
+    };
   };
 
   return {
@@ -541,6 +958,8 @@ const auditLogger: AuditLogger = options.auditLogger ?? (persistenceEnabled ? ne
     skillRegistry,
     toolGateway,
     memory,
+    memoryEngine,
+    conversationStore,
     orchestrator,
     evolution,
     auditLogger,
@@ -551,10 +970,32 @@ const auditLogger: AuditLogger = options.auditLogger ?? (persistenceEnabled ? ne
     quotaManager,
     evalStore,
     evalRunner,
+    hardwareProfiler,
+    modelRecommender,
+    localRuntimeManager,
+    finopsLedger,
+    mcpClient,
+    deepResearch,
+    primeOrchestrator,
+    controlEngine,
+    dataAnalyzer,
+    pluginRegistry,
     labs: evolutionRegistry,
     status,
     chat,
     listProviders,
     chatStream,
+    streamConversationMessage,
+    close: () => {
+      localRuntimeManager.close();
+      conversationStore.close();
+      mcpClient.close();
+      deepResearch.close();
+      primeOrchestrator.close();
+      controlEngine.close();
+      pluginRegistry.close();
+      finopsLedger.close();
+      memoryEngine.close();
+    },
   };
 }

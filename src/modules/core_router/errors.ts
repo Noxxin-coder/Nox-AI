@@ -30,3 +30,11 @@ export class RoutingBudgetExceededError extends RouterError {
     this.name = 'RoutingBudgetExceededError';
   }
 }
+
+export class PrivacyPolicyViolationError extends RouterError {
+  readonly code = 'PRIVACY_POLICY_BLOCKED';
+  constructor(message: string) {
+    super(message);
+    this.name = 'PrivacyPolicyViolationError';
+  }
+}

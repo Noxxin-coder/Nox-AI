@@ -22,8 +22,16 @@ import {
   type ChatMessage,
 } from './providers/openaiCompatible.js';
 import { createNoxPlatform, type NoxPlatform, type PlatformChatRequest } from './modules/platform.js';
+import { PrivacyPolicyViolationError } from './modules/core_router/index.js';
+import { BudgetExceededError } from './modules/local_models/index.js';
+import { PermissionRequiredError } from './modules/tool_gateway/index.js';
+import { PRIME_MODES, type PrimeMode } from './modules/agent_orchestrator/index.js';
+import { ApprovalRequiredError, SAFE_COMMAND_PRESETS, type SafeCommandPreset } from './modules/control_engine/index.js';
+import type { DataFormat } from './modules/data_studio/index.js';
+import { PLUGIN_KINDS, type PluginKind } from './modules/plugins/index.js';
 import {
   UnauthorizedIdentityError,
+  SecurityError,
   resolveRequestIdentity,
 } from './modules/security_guard/index.js';
 import {
@@ -49,6 +57,7 @@ import {
   assertStartupConfig,
 } from './modules/security_guard/index.js';
 import type { Feature, BenchmarkResult, FeatureStatus } from './modules/labs_evolution/index.js';
+import { FolderIndexer } from './modules/memory_system/folder_indexer.js';
 import {
   SkillEvalValidationError,
   SkillEvalFeatureNotFoundError,
@@ -155,9 +164,28 @@ export class NoxServer {
     this.trustProxy = options.trustProxy ?? baseRateConfig.trustProxy;
     this.serverlessSync = options.serverlessSync ?? process.env.VERCEL === '1';
     this.skipBrowserGuard = options.skipBrowserGuard ?? false;
-    this.corsConfig = options.corsOrigins !== undefined
+    const baseCors = options.corsOrigins !== undefined
       ? resolveCorsConfig({ NOX_CORS_ORIGINS: options.corsOrigins })
       : resolveCorsConfig();
+
+    // In loopback sidecar mode (skipBrowserGuard: true), allow the trusted
+    // Tauri/Vite desktop origins for WebView2 CORS preflight. Public/Docker/
+    // Vercel deployments keep their own NOX_CORS_ORIGINS and never get these
+    // desktop origins added — no wildcard '*' is ever used.
+    let allowedOrigins = new Set(baseCors.allowedOrigins);
+    if (options.skipBrowserGuard) {
+      const DESKTOP_ORIGINS = [
+        'http://tauri.localhost',
+        'https://tauri.localhost',
+        'tauri://localhost',
+        'http://localhost:1420',
+        'http://127.0.0.1:1420',
+      ];
+      for (const origin of DESKTOP_ORIGINS) {
+        allowedOrigins.add(origin);
+      }
+    }
+    this.corsConfig = { allowedOrigins, restricted: true };
     this.chatLimiter = new SlidingWindowRateLimiter({ limit: this.rateLimitConfig.chatPerMin, windowMs: 60_000 });
     this.studioLimiter = new SlidingWindowRateLimiter({ limit: this.rateLimitConfig.studioPerMin, windowMs: 60_000 });
     this.generalLimiter = new SlidingWindowRateLimiter({ limit: this.rateLimitConfig.generalPerMin, windowMs: 60_000 });
@@ -177,6 +205,10 @@ export class NoxServer {
             sendError(response, 401, 'unauthorized', error.message);
           } else if (error instanceof OperatorAccessDeniedError) {
             sendError(response, 403, 'forbidden', error.message);
+          } else if (error instanceof PrivacyPolicyViolationError) {
+            sendError(response, 403, 'PRIVACY_POLICY_BLOCKED', error.message);
+          } else if (error instanceof BudgetExceededError) {
+            sendError(response, 402, 'FINOPS_BUDGET_EXCEEDED', error.message);
           } else if (error instanceof Error && error.message === 'Request body is too large.') {
             sendError(response, 413, 'request_too_large', error.message);
           } else {
@@ -246,9 +278,23 @@ export class NoxServer {
       controller.abort(new Error('Backend is shutting down.'));
     }
     await new Promise<void>((resolve, reject) => {
-      this.server.close((error) => error ? reject(error) : resolve());
+      const forceCloseTimer = setTimeout(() => {
+        this.server.closeAllConnections?.();
+      }, 50);
+      forceCloseTimer.unref?.();
+      this.server.close((error) => {
+        clearTimeout(forceCloseTimer);
+        if (error) reject(error);
+        else resolve();
+      });
+      this.server.closeIdleConnections?.();
     });
     this.listening = false;
+    // Close the platform (and its SQLite memory engine) to release file locks
+    // before temp directories are cleaned up. Prevents Windows EBUSY errors.
+    if (this.platformInitialized && this.platform) {
+      this.platform.close();
+    }
     let cleanupError: unknown;
     try {
       const saved = JSON.parse(await readFile(this.instanceFile, 'utf8')) as Partial<InstanceInfo>;
@@ -305,6 +351,10 @@ export class NoxServer {
           sendError(response, 401, 'unauthorized', error.message);
         } else if (error instanceof OperatorAccessDeniedError) {
           sendError(response, 403, 'forbidden', error.message);
+        } else if (error instanceof PrivacyPolicyViolationError) {
+          sendError(response, 403, 'PRIVACY_POLICY_BLOCKED', error.message);
+        } else if (error instanceof BudgetExceededError) {
+          sendError(response, 402, 'FINOPS_BUDGET_EXCEEDED', error.message);
         } else if (error instanceof Error && error.message === 'Request body is too large.') {
           sendError(response, 413, 'request_too_large', error.message);
         } else {
@@ -488,13 +538,13 @@ export class NoxServer {
   }
 
   private limiterForPath(pathname: string): SlidingWindowRateLimiter | null {
-    if (pathname === '/api/v1/platform/chat' || pathname === '/api/v1/platform/chat/stream' || pathname === '/v1/chat/completions' || pathname === '/api/chat') {
+    if (pathname === '/api/v1/platform/chat' || pathname === '/api/v1/platform/chat/stream' || /^\/api\/v1\/conversations\/[^/]+\/messages\/stream$/i.test(pathname) || pathname === '/v1/chat/completions' || pathname === '/api/chat') {
       return this.chatLimiter;
     }
     if (pathname === '/api/v1/studio/jobs' || pathname.startsWith('/v1/images') || pathname.startsWith('/v1/audio') || pathname.startsWith('/v1/videos')) {
       return this.studioLimiter;
     }
-    if (pathname.startsWith('/api/v1/knowledge/') || pathname.startsWith('/api/v1/studio/') || pathname.startsWith('/api/v1/memory') || pathname.startsWith('/api/v1/labs/evals') || pathname.startsWith('/v1/')) {
+    if (pathname.startsWith('/api/v1/knowledge/') || pathname.startsWith('/api/v1/studio/') || pathname.startsWith('/api/v1/memory') || pathname.startsWith('/api/v1/conversations') || pathname.startsWith('/api/v1/mcp/') || pathname.startsWith('/api/v1/research/') || pathname.startsWith('/api/v1/workspaces') || pathname.startsWith('/api/v1/prime/') || pathname.startsWith('/api/v1/control/') || pathname.startsWith('/api/v1/dev/') || pathname.startsWith('/api/v1/data/') || pathname.startsWith('/api/v1/plugins') || pathname.startsWith('/api/v1/labs/evals') || pathname.startsWith('/api/v1/hardware/') || pathname.startsWith('/api/v1/models/') || pathname.startsWith('/api/v1/finops/') || pathname.startsWith('/v1/')) {
       return this.generalLimiter;
     }
     return null;
@@ -656,16 +706,23 @@ export class NoxServer {
         enableWebSearch: typeof body.enableWebSearch === 'boolean' ? body.enableWebSearch : undefined,
         enableKnowledgeRag: typeof body.enableKnowledgeRag === 'boolean' ? body.enableKnowledgeRag : undefined,
         providerId: typeof body.providerId === 'string' ? body.providerId : undefined,
+        privacyMode: (body.privacyMode === 'local' || body.privacyMode === 'hybrid' || body.privacyMode === 'cloud') ? body.privacyMode : undefined,
       };
       try {
         const result = await platform.chat(chatRequest);
         sendJson(response, 200, result);
       } catch (error) {
-        const message = error instanceof Error ? error.message : 'Chat request failed.';
-        if (message.includes('Unknown skill') || message.includes('invalid mode')) {
-          sendError(response, 400, 'invalid_request', message);
+        if (error instanceof PrivacyPolicyViolationError) {
+          sendError(response, 403, 'PRIVACY_POLICY_BLOCKED', error.message);
+        } else if (error instanceof BudgetExceededError) {
+          sendError(response, 402, 'FINOPS_BUDGET_EXCEEDED', error.message);
         } else {
-          sendError(response, 500, 'internal_error', message);
+          const message = error instanceof Error ? error.message : 'Chat request failed.';
+          if (message.includes('Unknown skill') || message.includes('invalid mode')) {
+            sendError(response, 400, 'invalid_request', message);
+          } else {
+            sendError(response, 500, 'internal_error', message);
+          }
         }
       }
       return;
@@ -695,7 +752,24 @@ export class NoxServer {
         enableWebSearch: typeof body.enableWebSearch === 'boolean' ? body.enableWebSearch : undefined,
         enableKnowledgeRag: typeof body.enableKnowledgeRag === 'boolean' ? body.enableKnowledgeRag : undefined,
         ...(providerId ? { providerId } : {}),
+        privacyMode: (body.privacyMode === 'local' || body.privacyMode === 'hybrid' || body.privacyMode === 'cloud') ? body.privacyMode : undefined,
       };
+
+      const iterator = platform.chatStream(chatRequest);
+      let firstEvent: IteratorResult<unknown>;
+      try {
+        firstEvent = await iterator.next();
+      } catch (error) {
+        await platform.quotaManager.refund(chatUser, 1, 'stream_pre_flight_blocked');
+        if (error instanceof PrivacyPolicyViolationError) {
+          sendError(response, 403, 'PRIVACY_POLICY_BLOCKED', error.message);
+        } else if (error instanceof BudgetExceededError) {
+          sendError(response, 402, 'FINOPS_BUDGET_EXCEEDED', error.message);
+        } else {
+          sendError(response, 500, 'internal_error', error instanceof Error ? error.message : 'Streaming failed.');
+        }
+        return;
+      }
 
       response.writeHead(200, {
         'Content-Type': 'text/event-stream; charset=utf-8',
@@ -709,7 +783,15 @@ export class NoxServer {
       request.on('close', onClose);
       let emittedContent = false;
       try {
-        for await (const event of platform.chatStream(chatRequest)) {
+        if (!firstEvent.done) {
+          const event = firstEvent.value as { type: string };
+          if (event.type === 'content_delta') emittedContent = true;
+          response.write(`data: ${JSON.stringify(event)}\n\n`);
+        }
+        for (;;) {
+          const next = await iterator.next();
+          if (next.done) break;
+          const event = next.value;
           if (event.type === 'content_delta') emittedContent = true;
           if (event.type === 'error' && !emittedContent) {
             // Pre-token failure: refund quota.
@@ -770,6 +852,194 @@ export class NoxServer {
       } catch (error) {
         sendError(response, 500, 'internal_error', error instanceof Error ? error.message : 'Chat completion failed.');
       }
+      return;
+    }
+
+    // ── M5: Branching Conversations & Context Budget routes ────────────────
+
+    if (url.pathname === '/api/v1/conversations' && request.method === 'GET') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const platform = await this.ensurePlatform();
+      const conversations = platform.conversationStore.listConversations(identity.userId);
+      sendJson(response, 200, { conversations });
+      return;
+    }
+
+    if (url.pathname === '/api/v1/conversations' && request.method === 'POST') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const body = await readJson(request);
+      if (!isRecord(body)) {
+        sendError(response, 400, 'invalid_request', 'A JSON object body is required.');
+        return;
+      }
+      const platform = await this.ensurePlatform();
+      const privacyMode = (body.privacyMode === 'local' || body.privacyMode === 'hybrid' || body.privacyMode === 'cloud')
+        ? body.privacyMode
+        : 'hybrid';
+      const conversation = platform.conversationStore.createConversation(identity.userId, {
+        title: typeof body.title === 'string' ? body.title : undefined,
+        workspaceId: typeof body.workspaceId === 'string' ? body.workspaceId : null,
+        privacyMode,
+      });
+      sendJson(response, 201, { conversation });
+      return;
+    }
+
+    const v1ConvForkRoute = url.pathname.match(/^\/api\/v1\/conversations\/([^/]+)\/fork$/i);
+    if (v1ConvForkRoute && request.method === 'POST') {
+      const convId = decodeURIComponent(v1ConvForkRoute[1] ?? '');
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const body = await readJson(request);
+      if (!isRecord(body) || typeof body.forkFromMessageId !== 'string' || !body.forkFromMessageId.trim()) {
+        sendError(response, 400, 'invalid_request', 'forkFromMessageId is required.');
+        return;
+      }
+      const platform = await this.ensurePlatform();
+      const forked = platform.conversationStore.forkConversation(identity.userId, convId, body.forkFromMessageId.trim(), {
+        title: typeof body.title === 'string' ? body.title : undefined,
+      });
+      if (!forked) {
+        sendError(response, 404, 'conversation_not_found', 'Conversation or fork message not found.');
+        return;
+      }
+      sendJson(response, 201, forked);
+      return;
+    }
+
+    const v1ConvStreamRoute = url.pathname.match(/^\/api\/v1\/conversations\/([^/]+)\/messages\/stream$/i);
+    if (v1ConvStreamRoute && request.method === 'POST') {
+      const convId = decodeURIComponent(v1ConvStreamRoute[1] ?? '');
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const body = await readJson(request, 2 * 1024 * 1024);
+      if (!isRecord(body) || typeof body.message !== 'string' || !body.message.trim()) {
+        sendError(response, 400, 'invalid_chat_request', 'A non-empty message is required.');
+        return;
+      }
+      const platform = await this.ensurePlatform();
+      if (!platform.conversationStore.getConversation(identity.userId, convId)) {
+        sendError(response, 404, 'conversation_not_found', 'Conversation not found.');
+        return;
+      }
+      const providerId = typeof body.providerId === 'string' ? body.providerId : undefined;
+      if (providerId && !platform.listProviders().some((p) => p.id === providerId)) {
+        sendError(response, 400, 'invalid_request', `Unknown provider: "${providerId}".`);
+        return;
+      }
+      const quotaOk = await this.consumeQuota(identity.userId, 'chat', response);
+      if (!quotaOk) return;
+
+      const attachments = Array.isArray(body.attachments)
+        ? body.attachments
+            .filter((a): a is Record<string, unknown> => isRecord(a) && typeof a.name === 'string' && typeof a.content === 'string')
+            .map((a, idx) => ({
+              id: typeof a.id === 'string' ? a.id : `att-${idx}`,
+              name: a.name as string,
+              mimeType: typeof a.mimeType === 'string' ? a.mimeType : 'text/plain',
+              content: (a.content as string).slice(0, 200_000),
+            }))
+        : undefined;
+
+      const abortController = new AbortController();
+      const onClose = (): void => abortController.abort();
+      request.on('close', onClose);
+
+      const iterator = platform.streamConversationMessage(identity.userId, convId, {
+        message: body.message.trim(),
+        parentMessageId: typeof body.parentMessageId === 'string' ? body.parentMessageId : null,
+        mode: typeof body.mode === 'string' ? body.mode : undefined,
+        skillId: typeof body.skillId === 'string' ? body.skillId : undefined,
+        enableWebSearch: typeof body.enableWebSearch === 'boolean' ? body.enableWebSearch : undefined,
+        enableKnowledgeRag: typeof body.enableKnowledgeRag === 'boolean' ? body.enableKnowledgeRag : undefined,
+        ...(providerId ? { providerId } : {}),
+        privacyMode: (body.privacyMode === 'local' || body.privacyMode === 'hybrid' || body.privacyMode === 'cloud') ? body.privacyMode : undefined,
+        attachments,
+        maxContextTokens: typeof body.maxContextTokens === 'number' && Number.isFinite(body.maxContextTokens) ? body.maxContextTokens : undefined,
+        signal: abortController.signal,
+      });
+
+      let firstEvent: IteratorResult<unknown>;
+      try {
+        firstEvent = await iterator.next();
+      } catch (error) {
+        request.removeListener('close', onClose);
+        await platform.quotaManager.refund(identity.userId, 1, 'conv_stream_pre_flight_blocked');
+        if (error instanceof PrivacyPolicyViolationError) {
+          sendError(response, 403, 'PRIVACY_POLICY_BLOCKED', error.message);
+        } else if (error instanceof BudgetExceededError) {
+          sendError(response, 402, 'FINOPS_BUDGET_EXCEEDED', error.message);
+        } else {
+          sendError(response, 500, 'internal_error', error instanceof Error ? error.message : 'Streaming failed.');
+        }
+        return;
+      }
+
+      response.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no',
+      });
+
+      let emittedContent = false;
+      try {
+        if (!firstEvent.done) {
+          const event = firstEvent.value as { type: string };
+          if (event.type === 'content_delta') emittedContent = true;
+          response.write(`data: ${JSON.stringify(event)}\n\n`);
+        }
+        for (;;) {
+          const next = await iterator.next();
+          if (next.done) break;
+          const event = next.value;
+          if (event.type === 'content_delta') emittedContent = true;
+          if (event.type === 'error' && !emittedContent) {
+            await platform.quotaManager.refund(identity.userId, 1, 'conv_stream_pre_token_failure');
+          }
+          response.write(`data: ${JSON.stringify(event)}\n\n`);
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Streaming failed.';
+        if (!emittedContent) {
+          await platform.quotaManager.refund(identity.userId, 1, 'conv_stream_error');
+        }
+        response.write(`data: ${JSON.stringify({ type: 'error', message })}\n\n`);
+      } finally {
+        request.removeListener('close', onClose);
+        response.end();
+      }
+      return;
+    }
+
+    const v1ConvRoute = url.pathname.match(/^\/api\/v1\/conversations\/([^/]+)$/i);
+    if (v1ConvRoute && request.method === 'GET') {
+      const convId = decodeURIComponent(v1ConvRoute[1] ?? '');
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const platform = await this.ensurePlatform();
+      const thread = platform.conversationStore.getConversation(identity.userId, convId);
+      if (!thread) {
+        sendError(response, 404, 'conversation_not_found', 'Conversation not found.');
+        return;
+      }
+      sendJson(response, 200, thread);
+      return;
+    }
+
+    if (v1ConvRoute && request.method === 'DELETE') {
+      const convId = decodeURIComponent(v1ConvRoute[1] ?? '');
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const platform = await this.ensurePlatform();
+      const deleted = platform.conversationStore.deleteConversation(identity.userId, convId);
+      if (!deleted) {
+        sendError(response, 404, 'conversation_not_found', 'Conversation not found.');
+        return;
+      }
+      sendJson(response, 200, { deleted: true });
       return;
     }
 
@@ -865,6 +1135,272 @@ export class NoxServer {
       return;
     }
 
+    // ── /api/v1/memory/v2/* — M3 SQLite Memory Engine ──────────────────────
+
+    if (url.pathname === '/api/v1/memory/v2/items' && request.method === 'GET') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const platform = await this.ensurePlatform();
+      const searchParams = url.searchParams;
+      const q = searchParams.get('q') ?? '';
+      const limit = Math.min(Number(searchParams.get('limit') ?? '20'), 100);
+      const offset = Math.max(Number(searchParams.get('offset') ?? '0'), 0);
+      const results = platform.memoryEngine.search({
+        userId: identity.userId,
+        query: q,
+        workspaceId: searchParams.get('workspaceId') ?? undefined,
+        kind: searchParams.get('kind') ?? undefined,
+        provenance: searchParams.get('provenance') ?? undefined,
+        status: searchParams.get('status') ?? undefined,
+        limit,
+        offset,
+        includeVector: false,
+      });
+      sendJson(response, 200, { items: results, count: results.length });
+      return;
+    }
+
+    if (url.pathname === '/api/v1/memory/v2/items' && request.method === 'POST') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const body = await readJson(request);
+      if (!isRecord(body) || typeof body.content !== 'string' || !body.content.trim()) {
+        sendError(response, 400, 'invalid_request', 'Memory content is required.');
+        return;
+      }
+      const platform = await this.ensurePlatform();
+      const { memory, deduplicated, contradictions } = platform.memoryEngine.addMemory({
+        userId: identity.userId,
+        workspaceId: (body.workspaceId as string | null | undefined) ?? null,
+        kind: (body.kind as string | undefined) ?? 'semantic',
+        provenance: (body.provenance as string | undefined) ?? 'extracted',
+        content: body.content.trim(),
+        confidence: typeof body.confidence === 'number' ? body.confidence : 1,
+        sourceRef: (body.sourceRef as string | null | undefined) ?? null,
+        contentHash: (body.contentHash as string | null | undefined) ?? null,
+        contradictsId: (body.contradictsId as string | null | undefined) ?? null,
+        expiresAt: (body.expiresAt as string | null | undefined) ?? null,
+      });
+      await platform.auditLogger.log({
+        actor: identity.userId,
+        action: 'memory.create',
+        target: memory.id,
+        outcome: 'success',
+        metadata: { kind: memory.kind, provenance: memory.provenance, deduplicated },
+      });
+      sendJson(response, 201, { memory, deduplicated, contradictions });
+      return;
+    }
+
+    const memoryItemRoute = url.pathname.match(/^\/api\/v1\/memory\/v2\/items\/([^/]+)$/i);
+    if (memoryItemRoute && request.method === 'PATCH') {
+      const recordId = decodeURIComponent(memoryItemRoute[1] ?? '');
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const body = await readJson(request);
+      if (!isRecord(body)) {
+        sendError(response, 400, 'invalid_request', 'Request body must be valid JSON.');
+        return;
+      }
+      const platform = await this.ensurePlatform();
+      const updated = platform.memoryEngine.updateMemory(identity.userId, recordId, {
+        kind: (body.kind as string | null | undefined),
+        provenance: (body.provenance as string | null | undefined),
+        content: (body.content as string | undefined),
+        confidence: (body.confidence as number | undefined),
+        status: (body.status as string | null | undefined),
+        sourceRef: (body.sourceRef as string | null | undefined),
+        contentHash: (body.contentHash as string | null | undefined),
+        contradictsId: (body.contradictsId as string | null | undefined),
+        expiresAt: (body.expiresAt as string | null | undefined),
+      });
+      if (!updated) {
+        sendError(response, 404, 'memory_not_found', 'Memory record not found.');
+        return;
+      }
+      await platform.auditLogger.log({
+        actor: identity.userId,
+        action: 'memory.edit',
+        target: recordId,
+        outcome: 'success',
+      });
+      sendJson(response, 200, { memory: updated });
+      return;
+    }
+
+    if (memoryItemRoute && request.method === 'DELETE') {
+      const recordId = decodeURIComponent(memoryItemRoute[1] ?? '');
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const platform = await this.ensurePlatform();
+      const deleted = platform.memoryEngine.deleteMemory(identity.userId, recordId);
+      if (!deleted) {
+        sendError(response, 404, 'memory_not_found', 'Memory record not found.');
+        return;
+      }
+      await platform.auditLogger.log({
+        actor: identity.userId,
+        action: 'memory.delete',
+        target: recordId,
+        outcome: 'success',
+      });
+      sendJson(response, 200, { deleted: true });
+      return;
+    }
+
+    if (url.pathname === '/api/v1/memory/v2/graph' && request.method === 'GET') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const platform = await this.ensurePlatform();
+      const nodes = platform.memoryEngine.listKnowledgeNodes(identity.userId);
+      const edges = platform.memoryEngine.listKnowledgeEdges(identity.userId);
+      sendJson(response, 200, { nodes, edges });
+      return;
+    }
+
+    if (url.pathname === '/api/v1/memory/v2/graph' && request.method === 'POST') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const body = await readJson(request);
+      if (!isRecord(body)) {
+        sendError(response, 400, 'invalid_request', 'Request body must be valid JSON.');
+        return;
+      }
+      const platform = await this.ensurePlatform();
+      const action = String(body.action ?? '');
+      if (action === 'add_node') {
+        if (typeof body.entityType !== 'string' || typeof body.name !== 'string') {
+          sendError(response, 400, 'invalid_request', 'entityType and name are required.');
+          return;
+        }
+        const node = platform.memoryEngine.addKnowledgeNode(
+          identity.userId,
+          (body.workspaceId as string | null | undefined) ?? null,
+          body.entityType,
+          body.name,
+          (body.propertiesJson as string | null | undefined) ?? null
+        );
+        await platform.auditLogger.log({ actor: identity.userId, action: 'graph.add_node', target: node.id, outcome: 'success' });
+        sendJson(response, 201, { node });
+        return;
+      }
+      if (action === 'add_edge') {
+        if (typeof body.sourceNodeId !== 'string' || typeof body.targetNodeId !== 'string' || typeof body.relation !== 'string') {
+          sendError(response, 400, 'invalid_request', 'sourceNodeId, targetNodeId and relation are required.');
+          return;
+        }
+        const edge = platform.memoryEngine.addKnowledgeEdge(
+          identity.userId,
+          body.sourceNodeId,
+          body.targetNodeId,
+          body.relation,
+          typeof body.weight === 'number' ? body.weight : 1,
+          (body.evidenceMemoryId as string | null | undefined) ?? null
+        );
+        await platform.auditLogger.log({ actor: identity.userId, action: 'graph.add_edge', target: edge.id, outcome: 'success' });
+        sendJson(response, 201, { edge });
+        return;
+      }
+      sendError(response, 400, 'invalid_request', 'Unknown graph action.');
+      return;
+    }
+
+    if (url.pathname === '/api/v1/memory/v2/folders' && request.method === 'GET') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const platform = await this.ensurePlatform();
+      const folders = platform.memoryEngine.listFolders(identity.userId);
+      sendJson(response, 200, { folders });
+      return;
+    }
+
+    if (url.pathname === '/api/v1/memory/v2/folders' && request.method === 'POST') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const body = await readJson(request);
+      if (!isRecord(body) || typeof body.rootPath !== 'string') {
+        sendError(response, 400, 'invalid_request', 'rootPath is required.');
+        return;
+      }
+      const platform = await this.ensurePlatform();
+      const result = platform.memoryEngine.createFolder(identity.userId, (body.workspaceId as string | null | undefined) ?? null, body.rootPath);
+      // Note: createFolder does not validate; validation done in FolderIndexer.authorizeFolder.
+      // For the v2 API we persist then expect the client to call /folders/:id/reindex to actually index.
+      await platform.auditLogger.log({ actor: identity.userId, action: 'folder.add', target: result.id, outcome: 'success' });
+      sendJson(response, 201, { folder: result });
+      return;
+    }
+
+    const folderRoute = url.pathname.match(/^\/api\/v1\/memory\/v2\/folders\/([^/]+)\/reindex$/i);
+    if (folderRoute && request.method === 'POST') {
+      const folderId = decodeURIComponent(folderRoute[1] ?? '');
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const platform = await this.ensurePlatform();
+      const folder = platform.memoryEngine.getFolder(identity.userId, folderId);
+      if (!folder) {
+        sendError(response, 404, 'folder_not_found', 'Folder not found.');
+        return;
+      }
+      const indexer = new FolderIndexer(platform.memoryEngine);
+      const result = await indexer.indexFolder({
+        userId: identity.userId,
+        folderId,
+        workspaceId: folder.workspaceId,
+        rootPath: folder.rootPath,
+        engine: platform.memoryEngine,
+      });
+      if (!result.ok) {
+        sendError(response, 400, result.code, result.message);
+        return;
+      }
+      sendJson(response, 200, { folderId, stats: result.stats });
+      return;
+    }
+
+    const folderDeleteRoute = url.pathname.match(/^\/api\/v1\/memory\/v2\/folders\/([^/]+)$/i);
+    if (folderDeleteRoute && request.method === 'DELETE') {
+      const folderId = decodeURIComponent(folderDeleteRoute[1] ?? '');
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const platform = await this.ensurePlatform();
+      const deleted = platform.memoryEngine.deleteFolder(identity.userId, folderId);
+      if (!deleted) {
+        sendError(response, 404, 'folder_not_found', 'Folder not found.');
+        return;
+      }
+      await platform.auditLogger.log({ actor: identity.userId, action: 'folder.delete', target: folderId, outcome: 'success' });
+      sendJson(response, 200, { deleted: true });
+      return;
+    }
+
+    if (url.pathname === '/api/v1/memory/v2/export' && request.method === 'GET') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const platform = await this.ensurePlatform();
+      const snapshot = platform.memoryEngine.exportSnapshot(identity.userId);
+      await platform.auditLogger.log({ actor: identity.userId, action: 'memory.export', target: identity.userId, outcome: 'success' });
+      sendJson(response, 200, snapshot);
+      return;
+    }
+
+    if (url.pathname === '/api/v1/memory/v2/import' && request.method === 'POST') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const body = await readJson(request, 4 * 1024 * 1024);
+      const platform = await this.ensurePlatform();
+      try {
+        const { imported } = platform.memoryEngine.importSnapshot(identity.userId, body);
+        await platform.auditLogger.log({ actor: identity.userId, action: 'memory.import', target: identity.userId, outcome: 'success' });
+        sendJson(response, 200, { imported });
+        return;
+      } catch (error) {
+        await platform.auditLogger.log({ actor: identity.userId, action: 'memory.import', target: identity.userId, outcome: 'denied' });
+        sendError(response, 400, 'invalid_import', error instanceof Error ? error.message : 'Import failed.');
+        return;
+      }
+    }
+
     // POST /api/v1/knowledge/documents - ingest a knowledge document
     if (url.pathname === '/api/v1/knowledge/documents' && request.method === 'POST') {
       const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
@@ -953,6 +1489,775 @@ export class NoxServer {
       const platform = await this.ensurePlatform();
       const result = await platform.rag.search(identity.userId, body.query.trim(), { topK, searchMode });
       sendJson(response, 200, result);
+      return;
+    }
+
+    // ── M4: Hardware, Models & FinOps routes ──────────────────────────────
+
+    if (url.pathname === '/api/v1/hardware/profile' && request.method === 'GET') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const platform = await this.ensurePlatform();
+      const refresh = url.searchParams.get('refresh') === '1';
+      const profile = await platform.hardwareProfiler.getProfile(refresh);
+      sendJson(response, 200, { profile });
+      return;
+    }
+
+    if (url.pathname === '/api/v1/models/recommendations' && request.method === 'GET') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const platform = await this.ensurePlatform();
+      const contextLengthRaw = Number(url.searchParams.get('contextLength') ?? '8192');
+      const contextLength = Number.isFinite(contextLengthRaw) && contextLengthRaw > 0 ? contextLengthRaw : 8192;
+      const profile = await platform.hardwareProfiler.getProfile(false);
+      const recommendations = await platform.modelRecommender.recommend(profile, { contextLength });
+      sendJson(response, 200, { profile, contextLength, recommendations });
+      return;
+    }
+
+    if (url.pathname === '/api/v1/models/local' && request.method === 'GET') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const platform = await this.ensurePlatform();
+      const runtimes = await platform.localRuntimeManager.detectRuntimes();
+      sendJson(response, 200, runtimes);
+      return;
+    }
+
+    if (url.pathname === '/api/v1/models/local/unload' && request.method === 'POST') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const body = await readJson(request);
+      if (!isRecord(body) || typeof body.runtime !== 'string' || typeof body.model !== 'string') {
+        sendError(response, 400, 'invalid_request', 'runtime and model are required.');
+        return;
+      }
+      const runtime = body.runtime === 'ollama' || body.runtime === 'llama.cpp' ? body.runtime : null;
+      if (!runtime) {
+        sendError(response, 400, 'invalid_request', 'runtime must be "ollama" or "llama.cpp".');
+        return;
+      }
+      const platform = await this.ensurePlatform();
+      const result = await platform.localRuntimeManager.unloadModel(runtime, body.model);
+      await platform.auditLogger.log({ actor: identity.userId, action: 'models.unload', target: body.model, outcome: result.ok ? 'success' : 'error' });
+      sendJson(response, 200, result);
+      return;
+    }
+
+    if (url.pathname === '/api/v1/models/local/benchmark' && request.method === 'POST') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const body = await readJson(request);
+      if (!isRecord(body) || typeof body.runtime !== 'string' || typeof body.model !== 'string') {
+        sendError(response, 400, 'invalid_request', 'runtime and model are required.');
+        return;
+      }
+      const runtime = body.runtime === 'ollama' || body.runtime === 'llama.cpp' ? body.runtime : null;
+      if (!runtime) {
+        sendError(response, 400, 'invalid_request', 'runtime must be "ollama" or "llama.cpp".');
+        return;
+      }
+      const platform = await this.ensurePlatform();
+      try {
+        const result = await platform.localRuntimeManager.benchmarkModel(runtime, body.model);
+        sendJson(response, 200, { benchmark: result });
+      } catch (error) {
+        sendError(response, 502, 'benchmark_failed', error instanceof Error ? error.message : 'Benchmark failed.');
+      }
+      return;
+    }
+
+    if (url.pathname === '/api/v1/finops/summary' && request.method === 'GET') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const platform = await this.ensurePlatform();
+      const summary = platform.finopsLedger.summary(identity.userId);
+      sendJson(response, 200, summary);
+      return;
+    }
+
+    if (url.pathname === '/api/v1/finops/budget' && request.method === 'PUT') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const body = await readJson(request);
+      if (!isRecord(body) || typeof body.dailyUsdLimit !== 'number' || typeof body.monthlyUsdLimit !== 'number') {
+        sendError(response, 400, 'invalid_request', 'dailyUsdLimit and monthlyUsdLimit numbers are required.');
+        return;
+      }
+      const platform = await this.ensurePlatform();
+      platform.finopsLedger.setBudget(identity.userId, { dailyUsdLimit: body.dailyUsdLimit, monthlyUsdLimit: body.monthlyUsdLimit });
+      await platform.auditLogger.log({ actor: identity.userId, action: 'finops.budget.set', target: identity.userId, outcome: 'success' });
+      sendJson(response, 200, { budget: platform.finopsLedger.getBudget(identity.userId) });
+      return;
+    }
+
+    // ── M6/M7: MCP Client, Deep Research & NOXXIN PRIME DAG routes ─────────
+
+    if (url.pathname === '/api/v1/mcp/servers' && request.method === 'GET') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const platform = await this.ensurePlatform();
+      sendJson(response, 200, { servers: platform.mcpClient.listServers(identity.userId) });
+      return;
+    }
+
+    if (url.pathname === '/api/v1/mcp/servers' && request.method === 'POST') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const body = await readJson(request);
+      if (!isRecord(body) || typeof body.name !== 'string' || typeof body.url !== 'string') {
+        sendError(response, 400, 'invalid_request', 'name and url strings are required.');
+        return;
+      }
+      const allowedTools = Array.isArray(body.allowedTools)
+        ? body.allowedTools.filter((t): t is string => typeof t === 'string')
+        : undefined;
+      const platform = await this.ensurePlatform();
+      try {
+        const server = platform.mcpClient.registerServer(identity.userId, {
+          name: body.name,
+          url: body.url,
+          ...(allowedTools ? { allowedTools } : {}),
+        });
+        await platform.auditLogger.log({ actor: identity.userId, action: 'mcp.server.register', target: server.id, outcome: 'success' });
+        sendJson(response, 201, { server });
+      } catch (err) {
+        if (err instanceof SecurityError) {
+          sendError(response, 400, 'security_blocked', err.message);
+          return;
+        }
+        sendError(response, 400, 'invalid_request', err instanceof Error ? err.message : 'Unable to register MCP server.');
+      }
+      return;
+    }
+
+    const mcpServerDeleteMatch = /^\/api\/v1\/mcp\/servers\/([^/]+)$/.exec(url.pathname);
+    if (mcpServerDeleteMatch && request.method === 'DELETE') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const serverId = decodeURIComponent(mcpServerDeleteMatch[1]);
+      const platform = await this.ensurePlatform();
+      const deleted = platform.mcpClient.deleteServer(identity.userId, serverId);
+      if (!deleted) {
+        sendError(response, 404, 'not_found', `MCP server "${serverId}" not found.`);
+        return;
+      }
+      await platform.auditLogger.log({ actor: identity.userId, action: 'mcp.server.delete', target: serverId, outcome: 'success' });
+      sendJson(response, 200, { deleted: true });
+      return;
+    }
+
+    const mcpToolsMatch = /^\/api\/v1\/mcp\/servers\/([^/]+)\/tools$/.exec(url.pathname);
+    if (mcpToolsMatch && request.method === 'POST') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const serverId = decodeURIComponent(mcpToolsMatch[1]);
+      const platform = await this.ensurePlatform();
+      if (!platform.mcpClient.getServer(identity.userId, serverId)) {
+        sendError(response, 404, 'not_found', `MCP server "${serverId}" not found.`);
+        return;
+      }
+      try {
+        const discovery = await platform.mcpClient.initializeAndListTools(identity.userId, serverId);
+        sendJson(response, 200, discovery);
+      } catch (err) {
+        if (err instanceof SecurityError) {
+          sendError(response, 403, 'security_blocked', err.message);
+          return;
+        }
+        sendError(response, 502, 'mcp_error', err instanceof Error ? err.message : 'MCP tool discovery failed.');
+      }
+      return;
+    }
+
+    const mcpCallMatch = /^\/api\/v1\/mcp\/servers\/([^/]+)\/call$/.exec(url.pathname);
+    if (mcpCallMatch && request.method === 'POST') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const serverId = decodeURIComponent(mcpCallMatch[1]);
+      const body = await readJson(request);
+      if (!isRecord(body) || typeof body.toolName !== 'string' || !body.toolName.trim()) {
+        sendError(response, 400, 'invalid_request', 'toolName string is required.');
+        return;
+      }
+      const platform = await this.ensurePlatform();
+      if (!platform.mcpClient.getServer(identity.userId, serverId)) {
+        sendError(response, 404, 'not_found', `MCP server "${serverId}" not found.`);
+        return;
+      }
+      try {
+        const result = await platform.mcpClient.callTool(
+          identity.userId,
+          serverId,
+          body.toolName.trim(),
+          isRecord(body.arguments) ? body.arguments : {},
+        );
+        await platform.auditLogger.log({ actor: identity.userId, action: 'mcp.tool.call', target: `${serverId}:${body.toolName.trim()}`, outcome: 'success' });
+        sendJson(response, 200, { result });
+      } catch (err) {
+        if (err instanceof PermissionRequiredError) {
+          sendError(response, 403, 'permission_required', err.message);
+          return;
+        }
+        if (err instanceof SecurityError) {
+          sendError(response, 403, 'security_blocked', err.message);
+          return;
+        }
+        sendError(response, 502, 'mcp_error', err instanceof Error ? err.message : 'MCP tool call failed.');
+      }
+      return;
+    }
+
+    if (url.pathname === '/api/v1/research/deep' && request.method === 'POST') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const body = await readJson(request);
+      if (!isRecord(body) || typeof body.query !== 'string' || !body.query.trim()) {
+        sendError(response, 400, 'invalid_request', 'query string is required.');
+        return;
+      }
+      const privacyMode = typeof body.privacyMode === 'string' && ['local', 'hybrid', 'cloud'].includes(body.privacyMode)
+        ? (body.privacyMode as 'local' | 'hybrid' | 'cloud')
+        : undefined;
+      const platform = await this.ensurePlatform();
+      try {
+        const report = await platform.deepResearch.runResearch(identity.userId, {
+          query: body.query,
+          maxSubQueries: typeof body.maxSubQueries === 'number' ? body.maxSubQueries : undefined,
+          maxSourcesPerQuery: typeof body.maxSourcesPerQuery === 'number' ? body.maxSourcesPerQuery : undefined,
+          enableFetch: typeof body.enableFetch === 'boolean' ? body.enableFetch : undefined,
+          privacyMode,
+        });
+        await platform.auditLogger.log({ actor: identity.userId, action: 'research.deep', target: report.id, outcome: 'success' });
+        sendJson(response, 201, { report });
+      } catch (err) {
+        if (err instanceof PrivacyPolicyViolationError) {
+          sendError(response, 403, err.code, err.message);
+          return;
+        }
+        sendError(response, 400, 'research_error', err instanceof Error ? err.message : 'Deep research failed.');
+      }
+      return;
+    }
+
+    if (url.pathname === '/api/v1/research/reports' && request.method === 'GET') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const limitParam = Number(url.searchParams.get('limit') ?? 30);
+      const limit = Number.isFinite(limitParam) && limitParam > 0 ? Math.min(limitParam, 100) : 30;
+      const platform = await this.ensurePlatform();
+      sendJson(response, 200, { reports: platform.deepResearch.listReports(identity.userId, limit) });
+      return;
+    }
+
+    const researchGetMatch = /^\/api\/v1\/research\/reports\/([^/]+)$/.exec(url.pathname);
+    if (researchGetMatch && request.method === 'GET') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const reportId = decodeURIComponent(researchGetMatch[1]);
+      const platform = await this.ensurePlatform();
+      const report = platform.deepResearch.getReport(identity.userId, reportId);
+      if (!report) {
+        sendError(response, 404, 'not_found', `Research report "${reportId}" not found.`);
+        return;
+      }
+      sendJson(response, 200, { report });
+      return;
+    }
+
+    if (url.pathname === '/api/v1/workspaces' && request.method === 'GET') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const platform = await this.ensurePlatform();
+      sendJson(response, 200, { workspaces: platform.primeOrchestrator.listWorkspaces(identity.userId) });
+      return;
+    }
+
+    if (url.pathname === '/api/v1/workspaces' && request.method === 'POST') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const body = await readJson(request);
+      if (!isRecord(body) || typeof body.name !== 'string' || !body.name.trim()) {
+        sendError(response, 400, 'invalid_request', 'Workspace name string is required.');
+        return;
+      }
+      const privacyMode = typeof body.privacyMode === 'string' && ['local_only', 'hybrid', 'cloud_allowed'].includes(body.privacyMode)
+        ? (body.privacyMode as 'local_only' | 'hybrid' | 'cloud_allowed')
+        : 'hybrid';
+      const platform = await this.ensurePlatform();
+      const workspace = platform.primeOrchestrator.createWorkspace(identity.userId, {
+        name: body.name,
+        rootPath: typeof body.rootPath === 'string' ? body.rootPath : null,
+        privacyMode,
+      });
+      await platform.auditLogger.log({ actor: identity.userId, action: 'workspace.create', target: workspace.id, outcome: 'success' });
+      sendJson(response, 201, { workspace });
+      return;
+    }
+
+    const wsDeleteMatch = /^\/api\/v1\/workspaces\/([^/]+)$/.exec(url.pathname);
+    if (wsDeleteMatch && request.method === 'DELETE') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const workspaceId = decodeURIComponent(wsDeleteMatch[1]);
+      const platform = await this.ensurePlatform();
+      const deleted = platform.primeOrchestrator.deleteWorkspace(identity.userId, workspaceId);
+      if (!deleted) {
+        sendError(response, 404, 'not_found', `Workspace "${workspaceId}" not found.`);
+        return;
+      }
+      await platform.auditLogger.log({ actor: identity.userId, action: 'workspace.delete', target: workspaceId, outcome: 'success' });
+      sendJson(response, 200, { deleted: true });
+      return;
+    }
+
+    if (url.pathname === '/api/v1/prime/runs' && request.method === 'GET') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const platform = await this.ensurePlatform();
+      sendJson(response, 200, {
+        runs: platform.primeOrchestrator.listRuns(identity.userId),
+        modes: PRIME_MODES,
+      });
+      return;
+    }
+
+    if (url.pathname === '/api/v1/prime/runs' && request.method === 'POST') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const body = await readJson(request);
+      if (!isRecord(body) || typeof body.goal !== 'string' || !body.goal.trim()) {
+        sendError(response, 400, 'invalid_request', 'goal string is required.');
+        return;
+      }
+      if (body.mode !== undefined && (typeof body.mode !== 'string' || !PRIME_MODES.includes(body.mode as PrimeMode))) {
+        sendError(response, 400, 'invalid_request', `Invalid PRIME mode "${String(body.mode)}".`);
+        return;
+      }
+      const platform = await this.ensurePlatform();
+      let effectivePrivacy: 'local' | 'hybrid' | 'cloud' | undefined =
+        typeof body.privacyMode === 'string' && ['local', 'hybrid', 'cloud'].includes(body.privacyMode)
+          ? (body.privacyMode as 'local' | 'hybrid' | 'cloud')
+          : undefined;
+      const workspaceId = typeof body.workspaceId === 'string' && body.workspaceId.trim() ? body.workspaceId.trim() : null;
+      if (workspaceId) {
+        const ws = platform.primeOrchestrator.listWorkspaces(identity.userId).find((w) => w.id === workspaceId);
+        if (!ws) {
+          sendError(response, 404, 'not_found', `Workspace "${workspaceId}" not found.`);
+          return;
+        }
+        if (ws.privacyMode === 'local_only') {
+          effectivePrivacy = 'local';
+        } else if (!effectivePrivacy) {
+          effectivePrivacy = ws.privacyMode === 'cloud_allowed' ? 'cloud' : 'hybrid';
+        }
+      }
+      const run = await platform.primeOrchestrator.startRun(identity.userId, {
+        goal: body.goal,
+        mode: body.mode as PrimeMode | undefined,
+        workspaceId,
+        privacyMode: effectivePrivacy,
+        autoExecute: typeof body.autoExecute === 'boolean' ? body.autoExecute : true,
+      });
+      const detail = platform.primeOrchestrator.getRun(identity.userId, run.id);
+      await platform.auditLogger.log({ actor: identity.userId, action: 'prime.run.start', target: run.id, outcome: 'success' });
+      sendJson(response, 201, { run, checkpoints: detail?.checkpoints ?? [] });
+      return;
+    }
+
+    const primeGetMatch = /^\/api\/v1\/prime\/runs\/([^/]+)$/.exec(url.pathname);
+    if (primeGetMatch && request.method === 'GET') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const runId = decodeURIComponent(primeGetMatch[1]);
+      const platform = await this.ensurePlatform();
+      const detail = platform.primeOrchestrator.getRun(identity.userId, runId);
+      if (!detail) {
+        sendError(response, 404, 'not_found', `PRIME run "${runId}" not found.`);
+        return;
+      }
+      sendJson(response, 200, detail);
+      return;
+    }
+
+    const primeActionMatch = /^\/api\/v1\/prime\/runs\/([^/]+)\/(pause|resume|cancel)$/.exec(url.pathname);
+    if (primeActionMatch && request.method === 'POST') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const runId = decodeURIComponent(primeActionMatch[1]);
+      const action = primeActionMatch[2];
+      const platform = await this.ensurePlatform();
+      const run = action === 'pause'
+        ? platform.primeOrchestrator.pauseRun(identity.userId, runId)
+        : action === 'resume'
+          ? await platform.primeOrchestrator.resumeRun(identity.userId, runId)
+          : platform.primeOrchestrator.cancelRun(identity.userId, runId);
+      if (!run) {
+        sendError(response, 404, 'not_found', `PRIME run "${runId}" not found.`);
+        return;
+      }
+      await platform.auditLogger.log({ actor: identity.userId, action: `prime.run.${action}`, target: runId, outcome: 'success' });
+      sendJson(response, 200, { run });
+      return;
+    }
+
+    // ── M8/M9: NOXXIN CONTROL, Developer Workspace & Data Studio routes ────
+
+    if (url.pathname === '/api/v1/control/ledger' && request.method === 'GET') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const limitParam = Number(url.searchParams.get('limit') ?? 50);
+      const limit = Number.isFinite(limitParam) && limitParam > 0 ? Math.min(limitParam, 200) : 50;
+      const platform = await this.ensurePlatform();
+      sendJson(response, 200, { ledger: platform.controlEngine.listLedger(identity.userId, limit) });
+      return;
+    }
+
+    if (url.pathname === '/api/v1/control/approvals' && request.method === 'GET') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const statusParam = url.searchParams.get('status');
+      const status = statusParam && ['pending', 'approved', 'denied'].includes(statusParam)
+        ? (statusParam as 'pending' | 'approved' | 'denied')
+        : undefined;
+      const platform = await this.ensurePlatform();
+      sendJson(response, 200, { approvals: platform.controlEngine.listApprovals(identity.userId, status) });
+      return;
+    }
+
+    const approvalDecideMatch = /^\/api\/v1\/control\/approvals\/([^/]+)\/decide$/.exec(url.pathname);
+    if (approvalDecideMatch && request.method === 'POST') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const approvalId = decodeURIComponent(approvalDecideMatch[1]);
+      const body = await readJson(request);
+      if (!isRecord(body) || (body.decision !== 'approved' && body.decision !== 'denied')) {
+        sendError(response, 400, 'invalid_request', 'decision must be "approved" or "denied".');
+        return;
+      }
+      const platform = await this.ensurePlatform();
+      const approval = platform.controlEngine.decideApproval(
+        identity.userId,
+        approvalId,
+        body.decision,
+        typeof body.note === 'string' ? body.note : undefined,
+      );
+      if (!approval) {
+        sendError(response, 404, 'not_found', `Approval "${approvalId}" not found.`);
+        return;
+      }
+      await platform.auditLogger.log({ actor: identity.userId, action: `control.approval.${body.decision}`, target: approvalId, outcome: 'success' });
+      sendJson(response, 200, { approval });
+      return;
+    }
+
+    if (url.pathname === '/api/v1/control/actions' && request.method === 'POST') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const body = await readJson(request);
+      if (!isRecord(body)) {
+        sendError(response, 400, 'invalid_request', 'JSON body is required.');
+        return;
+      }
+      const platform = await this.ensurePlatform();
+      try {
+        if (body.action === 'rollback') {
+          if (typeof body.ledgerId !== 'string' || !body.ledgerId.trim()) {
+            sendError(response, 400, 'invalid_request', 'ledgerId is required for rollback.');
+            return;
+          }
+          const ledgerEntry = platform.controlEngine.rollbackAction(identity.userId, body.ledgerId.trim());
+          await platform.auditLogger.log({ actor: identity.userId, action: 'control.rollback', target: body.ledgerId.trim(), outcome: 'success' });
+          sendJson(response, 200, { ledgerEntry });
+          return;
+        }
+        const tier = body.tier;
+        if ((tier !== 0 && tier !== 1 && tier !== 2 && tier !== 3) || typeof body.actionType !== 'string' || typeof body.target !== 'string') {
+          sendError(response, 400, 'invalid_request', 'tier (0-3), actionType, and target are required.');
+          return;
+        }
+        const result = platform.controlEngine.submitTierAction(identity.userId, {
+          tier,
+          actionType: body.actionType,
+          target: body.target,
+          detail: typeof body.detail === 'string' ? body.detail : undefined,
+          payload: isRecord(body.payload) ? body.payload : undefined,
+          approvalId: typeof body.approvalId === 'string' ? body.approvalId : undefined,
+        });
+        sendJson(response, 200, result);
+      } catch (err) {
+        if (err instanceof ApprovalRequiredError) {
+          sendJson(response, 202, {
+            approvalRequired: true,
+            code: err.code,
+            message: err.message,
+            approval: err.approval,
+            ledgerEntry: err.ledgerEntry,
+          });
+          return;
+        }
+        if (err instanceof SecurityError) {
+          sendError(response, 403, 'security_blocked', err.message);
+          return;
+        }
+        sendError(response, 400, 'control_error', err instanceof Error ? err.message : 'Control action failed.');
+      }
+      return;
+    }
+
+    if (url.pathname === '/api/v1/dev/files' && request.method === 'GET') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const wsPath = url.searchParams.get('workspacePath') ?? '';
+      const platform = await this.ensurePlatform();
+      try {
+        const files = platform.controlEngine.listWorkspaceFiles(identity.userId, wsPath);
+        sendJson(response, 200, { root: wsPath, files });
+      } catch (err) {
+        if (err instanceof SecurityError) {
+          sendError(response, 403, 'security_blocked', err.message);
+          return;
+        }
+        sendError(response, 400, 'invalid_request', err instanceof Error ? err.message : 'Unable to list files.');
+      }
+      return;
+    }
+
+    if (url.pathname === '/api/v1/dev/file' && request.method === 'GET') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const wsPath = url.searchParams.get('workspacePath') ?? '';
+      const filePath = url.searchParams.get('path') ?? '';
+      const platform = await this.ensurePlatform();
+      try {
+        const file = platform.controlEngine.readWorkspaceFile(identity.userId, wsPath, filePath);
+        sendJson(response, 200, file);
+      } catch (err) {
+        if (err instanceof SecurityError) {
+          sendError(response, 403, 'security_blocked', err.message);
+          return;
+        }
+        const msg = err instanceof Error ? err.message : 'File read error.';
+        sendError(response, msg.includes('not found') ? 404 : 400, msg.includes('not found') ? 'not_found' : 'dev_error', msg);
+      }
+      return;
+    }
+
+    if (url.pathname === '/api/v1/dev/file' && request.method === 'PUT') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const body = await readJson(request);
+      if (!isRecord(body) || typeof body.workspacePath !== 'string' || typeof body.path !== 'string' || typeof body.content !== 'string') {
+        sendError(response, 400, 'invalid_request', 'workspacePath, path, and content strings are required.');
+        return;
+      }
+      const platform = await this.ensurePlatform();
+      try {
+        const result = platform.controlEngine.writeWorkspaceFile(identity.userId, body.workspacePath, body.path, body.content);
+        await platform.auditLogger.log({ actor: identity.userId, action: 'dev.file.write', target: result.path, outcome: 'success' });
+        sendJson(response, 200, result);
+      } catch (err) {
+        if (err instanceof SecurityError) {
+          sendError(response, 403, 'security_blocked', err.message);
+          return;
+        }
+        sendError(response, 400, 'dev_error', err instanceof Error ? err.message : 'File write failed.');
+      }
+      return;
+    }
+
+    if (url.pathname === '/api/v1/dev/file' && request.method === 'DELETE') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const body = await readJson(request);
+      if (!isRecord(body) || typeof body.workspacePath !== 'string' || typeof body.path !== 'string') {
+        sendError(response, 400, 'invalid_request', 'workspacePath and path strings are required.');
+        return;
+      }
+      const platform = await this.ensurePlatform();
+      try {
+        const result = platform.controlEngine.deleteWorkspaceFile(
+          identity.userId,
+          body.workspacePath,
+          body.path,
+          typeof body.approvalId === 'string' ? body.approvalId : undefined,
+        );
+        await platform.auditLogger.log({ actor: identity.userId, action: 'dev.file.delete', target: result.path, outcome: 'success' });
+        sendJson(response, 200, result);
+      } catch (err) {
+        if (err instanceof ApprovalRequiredError) {
+          sendJson(response, 202, {
+            approvalRequired: true,
+            code: err.code,
+            message: err.message,
+            approval: err.approval,
+            ledgerEntry: err.ledgerEntry,
+          });
+          return;
+        }
+        if (err instanceof SecurityError) {
+          sendError(response, 403, 'security_blocked', err.message);
+          return;
+        }
+        const msg = err instanceof Error ? err.message : 'File delete failed.';
+        sendError(response, msg.includes('not found') ? 404 : 400, msg.includes('not found') ? 'not_found' : 'dev_error', msg);
+      }
+      return;
+    }
+
+    if (url.pathname === '/api/v1/dev/git' && request.method === 'GET') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const wsPath = url.searchParams.get('workspacePath') ?? '';
+      const platform = await this.ensurePlatform();
+      try {
+        const status = await platform.controlEngine.runSafeCommand(identity.userId, wsPath, 'git_status');
+        const diff = await platform.controlEngine.runSafeCommand(identity.userId, wsPath, 'git_diff');
+        sendJson(response, 200, { status, diff });
+      } catch (err) {
+        if (err instanceof SecurityError) {
+          sendError(response, 403, 'security_blocked', err.message);
+          return;
+        }
+        sendError(response, 400, 'dev_error', err instanceof Error ? err.message : 'Git status failed.');
+      }
+      return;
+    }
+
+    if (url.pathname === '/api/v1/dev/run' && request.method === 'POST') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const body = await readJson(request);
+      if (!isRecord(body) || typeof body.workspacePath !== 'string' || typeof body.preset !== 'string') {
+        sendError(response, 400, 'invalid_request', 'workspacePath and preset strings are required.');
+        return;
+      }
+      if (!SAFE_COMMAND_PRESETS.includes(body.preset as SafeCommandPreset)) {
+        sendError(response, 403, 'security_blocked', `Command preset "${body.preset}" is not allowlisted.`);
+        return;
+      }
+      const platform = await this.ensurePlatform();
+      try {
+        const result = await platform.controlEngine.runSafeCommand(identity.userId, body.workspacePath, body.preset as SafeCommandPreset);
+        await platform.auditLogger.log({ actor: identity.userId, action: `dev.command.${body.preset}`, target: body.workspacePath, outcome: result.exitCode === 0 ? 'success' : 'error' });
+        sendJson(response, 200, { result });
+      } catch (err) {
+        if (err instanceof SecurityError) {
+          sendError(response, 403, 'security_blocked', err.message);
+          return;
+        }
+        sendError(response, 400, 'dev_error', err instanceof Error ? err.message : 'Command execution failed.');
+      }
+      return;
+    }
+
+    if (url.pathname === '/api/v1/data/analyze' && request.method === 'POST') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const body = await readJson(request);
+      if (!isRecord(body) || typeof body.content !== 'string' || !body.content.trim()) {
+        sendError(response, 400, 'invalid_request', 'Non-empty content string is required.');
+        return;
+      }
+      const format = typeof body.format === 'string' && ['csv', 'json', 'markdown', 'html'].includes(body.format)
+        ? (body.format as DataFormat)
+        : undefined;
+      const platform = await this.ensurePlatform();
+      try {
+        const report = platform.dataAnalyzer.analyze({
+          content: body.content,
+          format,
+          title: typeof body.title === 'string' ? body.title : undefined,
+        });
+        await platform.auditLogger.log({ actor: identity.userId, action: 'data.analyze', target: report.title, outcome: 'success' });
+        sendJson(response, 200, { report });
+      } catch (err) {
+        sendError(response, 400, 'data_error', err instanceof Error ? err.message : 'Data analysis failed.');
+      }
+      return;
+    }
+
+    // ── M11: Declarative Plugin SDK Registry routes ────────────────────────
+
+    if (url.pathname === '/api/v1/plugins' && request.method === 'GET') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const platform = await this.ensurePlatform();
+      sendJson(response, 200, {
+        plugins: platform.pluginRegistry.listPlugins(identity.userId),
+        kinds: PLUGIN_KINDS,
+      });
+      return;
+    }
+
+    if (url.pathname === '/api/v1/plugins' && request.method === 'POST') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const body = await readJson(request);
+      if (!isRecord(body) || typeof body.name !== 'string' || typeof body.version !== 'string' || typeof body.kind !== 'string') {
+        sendError(response, 400, 'invalid_manifest', 'name, version, and kind are required.');
+        return;
+      }
+      const platform = await this.ensurePlatform();
+      try {
+        const plugin = platform.pluginRegistry.registerPlugin(identity.userId, {
+          id: typeof body.id === 'string' ? body.id : undefined,
+          name: body.name,
+          version: body.version,
+          kind: body.kind as PluginKind,
+          description: typeof body.description === 'string' ? body.description : undefined,
+          declaredPermissions: Array.isArray(body.declaredPermissions)
+            ? (body.declaredPermissions as number[])
+            : [0],
+          entryConfig: isRecord(body.entryConfig) ? body.entryConfig : undefined,
+          enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
+        });
+        await platform.auditLogger.log({ actor: identity.userId, action: 'plugins.register', target: plugin.id, outcome: 'success' });
+        sendJson(response, 201, { plugin });
+      } catch (err) {
+        if (err instanceof SecurityError) {
+          sendError(response, 403, 'security_blocked', err.message);
+          return;
+        }
+        sendError(response, 400, 'invalid_manifest', err instanceof Error ? err.message : 'Invalid plugin manifest.');
+      }
+      return;
+    }
+
+    const pluginItemMatch = /^\/api\/v1\/plugins\/([^/]+)$/.exec(url.pathname);
+    if (pluginItemMatch && request.method === 'PATCH') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const pluginId = decodeURIComponent(pluginItemMatch[1]);
+      const body = await readJson(request);
+      if (!isRecord(body) || typeof body.enabled !== 'boolean') {
+        sendError(response, 400, 'invalid_request', 'enabled boolean is required.');
+        return;
+      }
+      const platform = await this.ensurePlatform();
+      const plugin = platform.pluginRegistry.setPluginEnabled(identity.userId, pluginId, body.enabled);
+      if (!plugin) {
+        sendError(response, 404, 'not_found', `Plugin "${pluginId}" not found.`);
+        return;
+      }
+      await platform.auditLogger.log({ actor: identity.userId, action: 'plugins.toggle', target: pluginId, outcome: 'success' });
+      sendJson(response, 200, { plugin });
+      return;
+    }
+
+    if (pluginItemMatch && request.method === 'DELETE') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const pluginId = decodeURIComponent(pluginItemMatch[1]);
+      const platform = await this.ensurePlatform();
+      const deleted = platform.pluginRegistry.deletePlugin(identity.userId, pluginId);
+      if (!deleted) {
+        sendError(response, 404, 'not_found', `Plugin "${pluginId}" not found.`);
+        return;
+      }
+      await platform.auditLogger.log({ actor: identity.userId, action: 'plugins.delete', target: pluginId, outcome: 'success' });
+      sendJson(response, 200, { deleted: true });
       return;
     }
 

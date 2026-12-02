@@ -1,9 +1,11 @@
 mod config;
+mod diagnostics;
 mod hardware;
 mod logging;
 mod secrets;
 mod sidecar;
 
+use diagnostics::export_diagnostics;
 use sidecar::{
     get_app_info, get_settings, get_sidecar_credentials, get_sidecar_status,
     get_system_snapshot, save_settings, set_secret, shutdown_sidecar, SidecarState,
@@ -25,6 +27,7 @@ fn main() {
             restart_sidecar_cmd,
             get_sidecar_credentials,
             get_system_snapshot,
+            export_diagnostics,
         ])
         .setup(|app| {
             let app_dir = config::app_data_dir()?;

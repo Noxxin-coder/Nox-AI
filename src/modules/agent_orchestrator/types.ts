@@ -1,4 +1,5 @@
 import type { CompletionProviderAdapter } from '../core_router/router.js';
+import type { PrivacyMode } from '../core_router/provider_types.js';
 import type { LoadedSkill, SkillRegistry } from '../skill_registry/index.js';
 import type { ToolGateway } from '../tool_gateway/index.js';
 import type { PartitionedMemoryStore } from '../memory_system/types.js';
@@ -63,6 +64,7 @@ export interface AgentRequest {
   readonly userId?: string;
   readonly mode?: string;
   readonly forceComplex?: boolean;
+  readonly privacyMode?: PrivacyMode;
 }
 
 export interface AgentResult {

@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom';
-import { vi } from 'vitest';
+import { beforeAll, afterAll, vi } from 'vitest';
 
 // ── Mock the entire Tauri IPC layer ────────────────────────────────────────────
 // Tests must NOT invoke real native Tauri commands; use typed mocks instead.

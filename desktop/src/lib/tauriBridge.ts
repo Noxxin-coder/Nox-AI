@@ -53,12 +53,14 @@ export async function getAppInfo(): Promise<Result<AppInfo>> {
 
 export type OperatingMode = 'local' | 'hybrid' | 'cloud';
 export type Theme = 'dark' | 'light';
+export type ReleaseChannel = 'stable' | 'beta';
 
 export interface DesktopSettings {
   theme: Theme;
   operatingMode: OperatingMode;
   launchOnStartup: boolean;
   minimizeToTray: boolean;
+  releaseChannel: ReleaseChannel;
 }
 
 export async function getSettings(): Promise<Result<DesktopSettings>> {
@@ -144,4 +146,17 @@ export interface SystemSnapshot {
 
 export async function getSystemSnapshot(): Promise<Result<SystemSnapshot>> {
   return call<SystemSnapshot>('get_system_snapshot');
+}
+
+// ── Diagnostics ────────────────────────────────────────────────────────────────
+
+export interface DiagnosticsExport {
+  filePath: string;
+  sizeBytes: number;
+  redactedCount: number;
+  generatedAt: string;
+}
+
+export async function exportDiagnostics(): Promise<Result<DiagnosticsExport>> {
+  return call<DiagnosticsExport>('export_diagnostics');
 }

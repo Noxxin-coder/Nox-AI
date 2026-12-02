@@ -8,6 +8,12 @@ pub struct DesktopSettings {
     pub operating_mode: String,
     pub launch_on_startup: bool,
     pub minimize_to_tray: bool,
+    #[serde(default = "default_release_channel")]
+    pub release_channel: String,
+}
+
+fn default_release_channel() -> String {
+    "stable".into()
 }
 
 impl Default for DesktopSettings {
@@ -17,6 +23,7 @@ impl Default for DesktopSettings {
             operating_mode: "local".into(),
             launch_on_startup: false,
             minimize_to_tray: true,
+            release_channel: default_release_channel(),
         }
     }
 }

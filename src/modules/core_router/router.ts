@@ -2,10 +2,32 @@ import type {
   Capability,
   CompletionRequest,
   CompletionResult,
+  PrivacyMode,
   ProviderRegistration,
 } from './provider_types.js';
-import { NoProviderAvailableError, ProviderNotConfiguredError } from './errors.js';
+import { NoProviderAvailableError, PrivacyPolicyViolationError, ProviderNotConfiguredError } from './errors.js';
 import { CircuitBreakerImpl, isTransientStatus, TransientProviderError, type CircuitBreaker, type CircuitState } from './circuit_breaker.js';
+
+function isLoopbackUrl(baseUrl: string | undefined): boolean {
+  if (!baseUrl) return false;
+  try {
+    const hostname = new URL(baseUrl).hostname.toLowerCase();
+    return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1' || hostname.startsWith('127.');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * True ONLY when the adapter targets a local/loopback endpoint. Strictly false
+ * for cloud adapters (gemini, anthropic) and any remote URL.
+ */
+export function isLocalAdapter(registration: ProviderRegistration): boolean {
+  const id = registration.id.toLowerCase();
+  if (id.includes('gemini') || id.includes('anthropic') || id.includes('openai')) return false;
+  if (id.includes('ollama') || id.includes('llama')) return true;
+  return isLoopbackUrl(registration.baseUrl);
+}
 
 export interface CompletionProviderAdapter {
   readonly id: string;
@@ -80,8 +102,16 @@ export class CoreRouter {
       .filter((r) => r.configured && r.capabilities.includes(capability));
   }
 
-  async route(capability: Capability): Promise<ProviderRegistration> {
-    const candidates = this.candidatesFor(capability);
+  async route(capability: Capability, privacyMode: PrivacyMode = 'hybrid'): Promise<ProviderRegistration> {
+    let candidates = this.candidatesFor(capability);
+    if (privacyMode === 'local') {
+      candidates = candidates.filter((r) => isLocalAdapter(r));
+      if (candidates.length === 0) {
+        throw new PrivacyPolicyViolationError(
+          `privacyMode "local" requires a local adapter for capability "${capability}", but none is configured. Cloud providers are blocked.`,
+        );
+      }
+    }
     if (candidates.length === 0) {
       throw new ProviderNotConfiguredError(
         capability,
@@ -96,13 +126,17 @@ export class CoreRouter {
     return candidates[0];
   }
 
-  private orderedCandidates(capability: Capability, providerId?: string): ProviderRegistration[] {
+  private orderedCandidates(capability: Capability, providerId?: string, privacyMode: PrivacyMode = 'hybrid'): ProviderRegistration[] {
     if (providerId) {
       const explicit = this.registrations.get(providerId);
       if (!explicit) return [];
+      if (privacyMode === 'local' && !isLocalAdapter(explicit)) return [];
       return [explicit];
     }
-    const candidates = this.candidatesFor(capability);
+    let candidates = this.candidatesFor(capability);
+    if (privacyMode === 'local') {
+      candidates = candidates.filter((r) => isLocalAdapter(r));
+    }
     if (this.fallbackOrder && this.fallbackOrder.length > 0) {
       const byId = new Map(candidates.map((c) => [c.id, c]));
       const ordered: ProviderRegistration[] = [];
@@ -145,8 +179,14 @@ export class CoreRouter {
     onToken: ((token: string) => void) | undefined,
     explicitProviderId: string | undefined,
   ): Promise<CompletionResult> {
-    const candidates = this.orderedCandidates(request.capability, explicitProviderId);
+    const privacyMode: PrivacyMode = request.privacyMode ?? 'hybrid';
+    const candidates = this.orderedCandidates(request.capability, explicitProviderId, privacyMode);
     if (candidates.length === 0) {
+      if (privacyMode === 'local') {
+        throw new PrivacyPolicyViolationError(
+          `privacyMode "local" blocks all cloud providers for capability "${request.capability}" and no local adapter is available.`,
+        );
+      }
       if (explicitProviderId) {
         throw new ProviderNotConfiguredError(explicitProviderId, `Provider "${explicitProviderId}" is not registered or not configured.`);
       }
@@ -194,6 +234,11 @@ export class CoreRouter {
       }
     }
 
+    if (privacyMode === 'local') {
+      throw new PrivacyPolicyViolationError(
+        `privacyMode "local": all local adapters failed for capability "${request.capability}" (tried: ${attempts.join(', ') || 'none'}). Cloud failover is blocked.`,
+      );
+    }
     throw new NoProviderAvailableError(request.capability, attempts);
   }
 

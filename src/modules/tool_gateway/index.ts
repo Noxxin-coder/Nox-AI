@@ -28,3 +28,12 @@ export {
   type SearchHttpTransport,
 } from './web_search_providers.js';
 export type { ToolGatewayOptions } from './gateway.js';
+export {
+  McpClientManager,
+  assertMcpServerUrl,
+  type McpServerRecord,
+  type McpDiscoveredTool,
+  type McpJsonRpcResponse,
+  type McpTransport,
+  type McpClientManagerOptions,
+} from './mcp_client.js';

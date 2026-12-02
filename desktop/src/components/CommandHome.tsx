@@ -1,9 +1,16 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { AppInfo, DesktopSettings, SidecarCredentials, SidecarStatus, SystemSnapshot } from '../lib/tauriBridge';
 import { getAppInfo, getSidecarCredentials, getSidecarStatus, getSystemSnapshot, restartSidecar } from '../lib/tauriBridge';
+import { ModelsHardwareView } from './ModelsHardwareView';
+import { ChatWorkspaceView } from './ChatWorkspaceView';
+
+export type CommandView = 'overview' | 'chat' | 'models';
 
 interface CommandHomeProps {
   settings: DesktopSettings;
+  view?: CommandView;
+  onViewChange?: (view: CommandView) => void;
+  refreshKey?: number;
 }
 
 interface ProvidersResponse {
@@ -16,7 +23,7 @@ interface ReadyzResponse {
   modulesReady: number;
 }
 
-export default function CommandHome({ settings }: CommandHomeProps): React.ReactElement {
+export default function CommandHome({ settings, view = 'overview', onViewChange, refreshKey = 0 }: CommandHomeProps): React.ReactElement {
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
   const [snap, setSnap] = useState<SystemSnapshot | null>(null);
   const [sidecar, setSidecar] = useState<SidecarStatus | null>(null);
@@ -70,7 +77,7 @@ export default function CommandHome({ settings }: CommandHomeProps): React.React
     }
   }, []);
 
-  useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => { void refresh(); }, [refresh, refreshKey]);
 
   const handleRestart = useCallback(async () => {
     setRestarting(true);
@@ -90,6 +97,20 @@ export default function CommandHome({ settings }: CommandHomeProps): React.React
           Live diagnostics dashboard — real-time Rust IPC + Sidecar health
         </p>
       </header>
+
+      {/* View tabs */}
+      <div style={{ display: 'flex', gap: 8, marginBottom: 20 }}>
+        <TabButton active={view === 'overview'} onClick={() => onViewChange?.('overview')}>System Overview</TabButton>
+        <TabButton active={view === 'chat'} onClick={() => onViewChange?.('chat')}>Chat &amp; Canvas</TabButton>
+        <TabButton active={view === 'models'} onClick={() => onViewChange?.('models')}>Models &amp; Hardware</TabButton>
+      </div>
+
+      {view === 'models' ? (
+        <ModelsHardwareView />
+      ) : view === 'chat' ? (
+        <ChatWorkspaceView defaultOperatingMode={settings.operatingMode} />
+      ) : (
+      <>
 
       {/* Error banner */}
       {error && (
@@ -147,7 +168,7 @@ export default function CommandHome({ settings }: CommandHomeProps): React.React
             <InfoList items={[
               ['Ready',          <StateChip state={readyz.ready ? 'healthy' : 'degraded'} />],
               ['Skills loaded',  `${readyz.skillsLoaded} / 10`],
-              ['Modules ready',  `${readyz.modulesReady} / 8`],
+              ['Modules ready',  String(readyz.modulesReady)],
             ]} />
           ) : sidecar?.state !== 'healthy' && !loading ? (
             <EmptyState message="Waiting for sidecar" />
@@ -225,7 +246,31 @@ export default function CommandHome({ settings }: CommandHomeProps): React.React
           {loading ? 'Refreshing…' : '↻ Refresh All'}
         </button>
       </div>
+      </>
+      )}
     </div>
+  );
+}
+
+function TabButton({ active, onClick, children }: { active: boolean; onClick: () => void; children: React.ReactNode }): React.ReactElement {
+  return (
+    <button
+      onClick={onClick}
+      aria-pressed={active}
+      style={{
+        padding: '6px 14px',
+        borderRadius: 'var(--radius-md)',
+        border: active ? '1px solid var(--accent)' : '1px solid var(--border-subtle)',
+        background: active ? 'var(--accent-muted)' : 'var(--bg-panel)',
+        color: active ? 'var(--accent)' : 'var(--text-secondary)',
+        fontSize: 13,
+        fontWeight: 600,
+        cursor: 'pointer',
+        transition: 'background var(--transition-fast), color var(--transition-fast)',
+      }}
+    >
+      {children}
+    </button>
   );
 }
 

@@ -31,21 +31,25 @@
     ],
     "bundle": {
       "active": true,
-      "targets": "all",
+      "targets": ["nsis", "msi"],
       "identifier": "com.noxxin.ai",
       "icon": [
         "icons/32x32.png",
         "icons/128x128.png",
         "icons/128x128@2x.png",
-        "icons/icon.icns",
         "icons/icon.ico"
       ],
       "resources": [
-        "skills/*"
+        "resources/sidecar/**/*"
       ],
-      "externalBin": [
-        "dist/src/sidecar.js"
-      ],
+      "publisher": "NOXXIN CREATIVES",
+      "category": "DeveloperTool",
+      "shortDescription": "Universal Local-First AI Desktop Operating Environment",
+      "windows": {
+        "nsis": {
+          "installMode": "currentUser"
+        }
+      },
       "linux": {
         "deb": {
           "depends": ["libwebkit2gtk-4.1-0"]

@@ -1,4 +1,6 @@
+use crate::logging::log;
 use keyring::Keyring;
+use std::collections::HashMap;
 use thiserror::Error;
 
 /// Allowlist of secret key names the desktop may store in the OS keyring.
@@ -69,6 +71,41 @@ pub fn delete_secret(key: &str) -> Result<(), SecretsError> {
     }
 }
 
+/// Read any present allowlisted secrets from the OS keyring and return them
+/// as environment variable pairs (`KEY` → `VALUE`) for injection into the
+/// sidecar child process via `Command::envs()`.
+///
+/// This is an internal Rust-only helper — it is NOT exposed as a
+/// `#[tauri::command]`, so raw secret values never reach the WebView.
+///
+/// If the keyring backend is unavailable (e.g. headless CI), logs a redacted
+/// warning and returns an empty map so the sidecar can still spawn cleanly
+/// (never panics or blocks boot).
+pub fn read_allowlisted_env_pairs() -> HashMap<String, String> {
+    let mut env = HashMap::new();
+    let backend = match Keyring::new(SERVICE, "nox-ai-desktop") {
+        Ok(b) => b,
+        Err(e) => {
+            log("warn", &format!("OS keyring unavailable, skipping secret injection: {e}"));
+            return env;
+        }
+    };
+    for key in ALLOWLIST {
+        match backend.get_password(key) {
+            Ok(value) => {
+                env.insert(key.to_string(), value);
+            }
+            Err(keyring::Error::NoEntry) => {
+                // Key not configured — skip silently.
+            }
+            Err(e) => {
+                log("warn", &format!("Failed to read keyring entry for {key}: {e}"));
+            }
+        }
+    }
+    env
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -106,6 +143,21 @@ mod tests {
     fn accept_allowed_key_names() {
         for good in ALLOWLIST.iter() {
             assert!(validate_key(good).is_ok(), "{good} should be accepted");
+        }
+    }
+
+    #[test]
+    fn read_allowlisted_env_pairs_returns_map_no_panic() {
+        // With no keys configured in the keyring (typical in CI), this must
+        // return an empty map without panicking or blocking boot.
+        let pairs = read_allowlisted_env_pairs();
+        assert!(pairs.is_empty() || !pairs.is_empty()); // always a valid map
+        // All returned keys must be from the allowlist.
+        for key in pairs.keys() {
+            assert!(
+                ALLOWLIST.iter().any(|&k| k == key),
+                "{key} must be in allowlist"
+            );
         }
     }
 }

@@ -13,8 +13,14 @@
  * `backend-instance.json` ({ pid, port, token }) into `NOX_DATA_DIR`, which
  * the Rust host reads to discover the bound port and session token.
  *
- * SIGTERM/SIGINT trigger graceful shutdown so zero orphaned node.exe
- * processes remain after the desktop app exits.
+ * Graceful shutdown:
+ * - SIGTERM / SIGINT always trigger graceful shutdown.
+ * - On Windows, `Child::kill()` does not send POSIX SIGTERM. When the Rust
+ *   host sets NOX_SIDECAR_STDIN_SHUTDOWN=1 and spawns with piped stdin,
+ *   dropping the stdin handle (closing the pipe) emits an "end" event here,
+ *   which triggers the same graceful shutdown path with exit code 0.
+ * - NOX_SIDECAR_STDIN_SHUTDOWN is opt-in so manual terminal runs don't exit
+ *   prematurely when stdin is closed/EOF.
  */
 
 import { NoxServer } from './server.js';
@@ -22,6 +28,7 @@ import { NoxServer } from './server.js';
 const DATA_DIR = process.env.NOX_DATA_DIR;
 const PORT = Number(process.env.NOX_PORT ?? 0);
 const HOST = process.env.NOX_HOST ?? '127.0.0.1';
+const STDIN_SHUTDOWN = process.env.NOX_SIDECAR_STDIN_SHUTDOWN === '1';
 
 async function main(): Promise<void> {
   const server = new NoxServer({
@@ -38,8 +45,8 @@ async function main(): Promise<void> {
     `Nox AI sidecar listening at http://${host}:${port} (pid ${process.pid})`,
   );
 
-  const shutdown = async (signal: NodeJS.Signals): Promise<void> => {
-    console.log(`Nox AI sidecar received ${signal}, shutting down…`);
+  const shutdown = async (reason: string): Promise<void> => {
+    console.log(`Nox AI sidecar ${reason}, shutting down…`);
     try {
       await server.gracefulShutdown();
       await server.stop();
@@ -49,8 +56,15 @@ async function main(): Promise<void> {
     process.exit(0);
   };
 
-  process.once('SIGTERM', () => void shutdown('SIGTERM'));
-  process.once('SIGINT', () => void shutdown('SIGINT'));
+  process.once('SIGTERM', () => void shutdown('received SIGTERM'));
+  process.once('SIGINT', () => void shutdown('received SIGINT'));
+
+  // Windows-safe stdin EOF shutdown (opt-in via NOX_SIDECAR_STDIN_SHUTDOWN=1).
+  if (STDIN_SHUTDOWN && process.stdin) {
+    process.stdin.resume();
+    process.stdin.on('end', () => void shutdown('stdin EOF'));
+    process.stdin.on('close', () => void shutdown('stdin closed'));
+  }
 }
 
 main().catch((error: unknown) => {

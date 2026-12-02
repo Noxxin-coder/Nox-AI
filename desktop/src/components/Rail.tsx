@@ -1,5 +1,5 @@
 import React from 'react';
-import type { HubId } from '../App';
+import type { HubIdType as HubId } from '../App';
 import type { Theme } from '../lib/tauriBridge';
 
 interface RailItem {
@@ -7,16 +7,17 @@ interface RailItem {
   label: string;
   icon: React.ReactElement;
   badge?: string;
+  shortcut?: string;
 }
 
 const RAIL_ITEMS: RailItem[] = [
-  { id: 'command',    label: 'Command',      icon: <IconCommand /> },
-  { id: 'workspaces', label: 'Workspaces',   icon: <IconWorkspaces />, badge: 'M3' },
-  { id: 'research',   label: 'Research',     icon: <IconResearch />,   badge: 'M5' },
-  { id: 'studio',     label: 'Studio',       icon: <IconStudio />,     badge: 'M6' },
-  { id: 'developer',  label: 'Developer',    icon: <IconDeveloper />,  badge: 'M9' },
-  { id: 'memory',     label: 'Memory',       icon: <IconMemory />,     badge: 'M3' },
-  { id: 'labs',       label: 'Labs',         icon: <IconLabs />,       badge: 'M7' },
+  { id: 'command',    label: 'Command',      icon: <IconCommand />,   shortcut: 'Ctrl+1' },
+  { id: 'workspaces', label: 'Workspaces',   icon: <IconWorkspaces />, badge: 'M3', shortcut: 'Ctrl+2' },
+  { id: 'research',   label: 'Research',     icon: <IconResearch />,   badge: 'M5', shortcut: 'Ctrl+3' },
+  { id: 'studio',     label: 'Studio',       icon: <IconStudio />,     badge: 'M6', shortcut: 'Ctrl+4' },
+  { id: 'developer',  label: 'Developer',    icon: <IconDeveloper />,  badge: 'M9', shortcut: 'Ctrl+5' },
+  { id: 'memory',     label: 'Memory',       icon: <IconMemory />,     badge: 'M3', shortcut: 'Ctrl+6' },
+  { id: 'labs',       label: 'Labs',         icon: <IconLabs />,       badge: 'M7', shortcut: 'Ctrl+7' },
 ];
 
 interface RailProps {
@@ -175,6 +176,11 @@ function RailButton({ item, isActive, onClick, overrideLabel }: RailButtonProps)
           }}
         >
           {item.badge}
+        </span>
+      )}
+      {item.shortcut && (
+        <span style={{ position: 'absolute', bottom: 6, right: 6, fontSize: 8, color: 'var(--text-disabled)', fontFamily: 'var(--font-mono)', letterSpacing: '0.02em' }}>
+          {item.shortcut}
         </span>
       )}
     </button>

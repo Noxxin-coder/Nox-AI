@@ -1,10 +1,41 @@
 # Nox AI
 
 Nox AI (NOXXIN) is a local-first AI workspace with a browser UI, a Node.js
-backend, a CLI, and a VS Code integration. It routes to OpenAI-compatible and
-native multi-provider model servers, runs multimodal studio jobs, and gates
-feature promotion behind human-approved benchmarks — all on your own machine.
-Nox AI does not install model runtimes or download model weights.
+backend, a CLI, a VS Code integration, and a **native Windows/Linux/macOS Desktop
+application (v2.0.0)**. It routes to OpenAI-compatible and native multi-provider
+model servers, runs multimodal studio jobs, and gates feature promotion behind
+human-approved benchmarks — all on your own machine. Nox AI does not install
+model runtimes or download model weights.
+
+## NOXXIN AI Desktop v2.0.0
+
+The Desktop edition packages the full NOXXIN intelligence core as a native
+Tauri 2 application with a React/TypeScript shell, delivering 7 fully live
+Primary Hubs:
+
+| Hub | Shortcut | Description |
+|-----|----------|-------------|
+| **Command** | `Ctrl+1` | System diagnostics, Models/Hardware/FinOps, Chat & Canvas |
+| **Workspaces** | `Ctrl+2` | Project workspaces + PRIME 12-mode DAG orchestrator |
+| **Research** | `Ctrl+3` | Deep Research (multi-sub-query, citations, contradictions) + MCP client |
+| **Studio** | `Ctrl+4` | Multi-modal generation (Document/Image/Audio/Video/3D) |
+| **Developer** | `Ctrl+5` | File explorer, Control console (Tier 0–3), Data Analyzer |
+| **Memory** | `Ctrl+6` | SQLite memory (FTS5, folders, graph, backup) |
+| **Labs & Control** | `Ctrl+7` | Feature registry, Skill evals, Approval queue, Plugin SDK |
+
+**Installers**: Windows NSIS (`.exe`) and MSI (`.msi`), Linux AppImage/deb, macOS DMG.
+Built via GitHub Actions (`.github/workflows/desktop-release.yml`) — no local MSVC required.
+
+### Desktop Quick Start (Windows)
+
+```powershell
+# Download installer from GitHub Releases, or build locally:
+npm.cmd ci
+npm.cmd run desktop:build   # requires Visual Studio Build Tools (C++ workload)
+```
+
+The installed app runs entirely offline by default (`NOX_AUTH_MODE=local`), stores
+data in `%LOCALAPPDATA%\NOXXIN AI\`, and never phones home.
 
 ## Three pillars
 
@@ -100,4 +131,4 @@ Development Host. Commands: **Nox AI: Chat**, **Nox AI: Explain Workspace**,
 
 ## Changelog
 
-See [CHANGELOG.md](CHANGELOG.md) for release notes (v1.1.0 and v1.0.0).
+See [CHANGELOG.md](CHANGELOG.md) for release notes (v2.0.0 Desktop, v1.1.0, v1.0.0).

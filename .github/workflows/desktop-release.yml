@@ -1,0 +1,204 @@
+name: Desktop Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_channel:
+        description: 'Release channel'
+        type: choice
+        options:
+          - stable
+          - beta
+        default: 'stable'
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: '22'
+  RUST_VERSION: 'stable'
+
+jobs:
+  verify-core:
+    name: Verify Core (TypeScript)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node ${{ env.NODE_VERSION }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Install root dependencies
+        run: npm ci
+
+      - name: Typecheck root
+        run: npm run typecheck
+
+      - name: Build root
+        run: npm run build
+
+      - name: Test root
+        run: npm test -- --run
+
+      - name: Verify zero FakeProvider in src
+        run: |
+          if grep -rn "FakeProvider" src; then
+            echo "FakeProvider found in src/ — failing."
+            exit 1
+          fi
+          echo "No FakeProvider references in src/."
+
+      - name: Verify dist web UI matches source
+        run: |
+          cmp src/web/index.html dist/src/web/index.html
+          echo "dist/src/web/index.html matches src/web/index.html."
+
+      - name: Install desktop dependencies
+        run: npm --prefix desktop ci
+
+      - name: Typecheck desktop
+        run: npm --prefix desktop run typecheck
+
+      - name: Test desktop
+        run: npm --prefix desktop run test -- --run
+
+      - name: Build desktop
+        run: npm --prefix desktop run build
+
+      - name: Verify zero innerHTML/allow-scripts in desktop/src
+        run: |
+          if grep -rn "dangerouslySetInnerHTML\|innerHTML" desktop/src/components desktop/src/lib; then
+            echo "innerHTML/dangerouslySetInnerHTML found — failing."
+            exit 1
+          fi
+          if grep -rn "allow-scripts" desktop/src/components; then
+            echo "allow-scripts found — failing."
+            exit 1
+          fi
+          echo "No unsafe DOM sinks in desktop/src."
+
+  build-desktop:
+    name: Build Desktop Installers (${{ matrix.os }})
+    needs: verify-core
+    if: github.event_name == 'push' || github.event.inputs.release_channel == 'stable'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact_name: noxxin-ai-windows
+            installer_types: 'nsis msi'
+          - os: ubuntu-latest
+            artifact_name: noxxin-ai-linux
+            installer_types: 'deb appimage'
+          - os: macos-latest
+            artifact_name: noxxin-ai-macos
+            installer_types: 'dmg'
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node ${{ env.NODE_VERSION }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Install Rust ${{ env.RUST_VERSION }}
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+
+      - name: Install Linux dependencies (WebKitGTK)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+
+      - name: Install root dependencies
+        run: npm ci
+
+      - name: Build root (produces dist/)
+        run: npm run build
+
+      - name: Stage desktop sidecar resources
+        run: npm run desktop:stage
+
+      - name: Install desktop dependencies
+        run: npm --prefix desktop ci
+
+      - name: Build desktop frontend
+        run: npm --prefix desktop run build
+
+      - name: Cargo check (Rust compile verification)
+        run: cargo check
+        working-directory: desktop/src-tauri
+
+      - name: Cargo test (Rust unit tests)
+        run: cargo test
+        working-directory: desktop/src-tauri
+
+      - name: Build Tauri installers
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: 'NOXXIN AI v${{ github.ref_name }}'
+          releaseBody: |
+            See CHANGELOG.md for details.
+          args: --targets ${{ matrix.installer_types }}
+
+      - name: Upload Windows installers
+        if: matrix.os == 'windows-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: desktop/src-tauri/target/release/bundle/**/*.{exe,msi}
+          retention-days: 30
+
+      - name: Upload Linux installers
+        if: matrix.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: desktop/src-tauri/target/release/bundle/**/*.{deb,AppImage}
+          retention-days: 30
+
+      - name: Upload macOS installers
+        if: matrix.os == 'macos-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: desktop/src-tauri/target/release/bundle/**/*.dmg
+          retention-days: 30
+
+  # Optional: Create GitHub Release with artifacts (requires manual trigger or separate workflow)
+  # This job is kept separate for clarity and can be enabled when signing keys are configured.
+  # create-release:
+  #   name: Create GitHub Release
+  #   needs: build-desktop
+  #   if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+  #   runs-on: ubuntu-latest
+  #   permissions:
+  #     contents: write
+  #   steps:
+  #     - name: Download all artifacts
+  #       uses: actions/download-artifact@v4
+  #       with:
+  #         path: artifacts
+  #     - name: Create Release
+  #       uses: softprops/action-gh-release@v1
+  #       with:
+  #         files: artifacts/**/*
+  #         generate_release_notes: true

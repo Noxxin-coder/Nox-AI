@@ -1,0 +1,17 @@
+export {
+  ControlEngine,
+  ApprovalRequiredError,
+  SAFE_COMMAND_PRESETS,
+  assertValidWorkspaceRoot,
+  assertContainedWorkspaceTarget,
+  type ActionTier,
+  type LedgerStatus,
+  type ApprovalDecision,
+  type SafeCommandPreset,
+  type ActionLedgerEntry,
+  type ControlApprovalRecord,
+  type DevFileEntry,
+  type DevCommandResult,
+  type CommandRunnerFn,
+  type ControlEngineOptions,
+} from './control_engine.js';

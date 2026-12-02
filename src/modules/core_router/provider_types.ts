@@ -15,6 +15,8 @@ export const CHAT_CAPABILITIES = [
 export type Capability =
   (typeof CHAT_CAPABILITIES)[number];
 
+export type PrivacyMode = 'local' | 'hybrid' | 'cloud';
+
 export const CAPABILITY_DESCRIPTIONS: Record<Capability, string> = {
   chat: 'General conversational turn-taking.',
   reasoning: 'Step-by-step multi-hop reasoning.',
@@ -34,6 +36,7 @@ export interface CompletionRequest {
   readonly maxTokens?: number;
   readonly temperature?: number;
   readonly signal?: AbortSignal;
+  readonly privacyMode?: PrivacyMode;
 }
 
 export interface CompletionResult {

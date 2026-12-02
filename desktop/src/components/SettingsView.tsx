@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import type { DesktopSettings, SecretKey } from '../lib/tauriBridge';
-import { deleteSecret, getSidecarStatus, hasSecret, restartSidecar, saveSettings, setSecret } from '../lib/tauriBridge';
+import { deleteSecret, exportDiagnostics, getSidecarStatus, hasSecret, restartSidecar, setSecret } from '../lib/tauriBridge';
 
 const SECRET_KEYS: SecretKey[] = [
   'NOX_GEMINI_API_KEY',
@@ -24,6 +24,8 @@ export default function SettingsView({ settings, onSave, onClose }: SettingsView
   const [secretInputs, setSecretInputs] = useState<Record<SecretKey, string>>({} as Record<SecretKey, string>);
   const [secretBusy, setSecretBusy] = useState<Record<SecretKey, boolean>>({} as Record<SecretKey, boolean>);
   const [secretMsg, setSecretMsg] = useState<Record<SecretKey, { type: 'ok' | 'err'; text: string }>>({} as Record<SecretKey, { type: 'ok' | 'err'; text: string }>);
+  const [sidecarRestarting, setSidecarRestarting] = useState(false);
+  const [sidecarMsg, setSidecarMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   // Load which secrets are present on mount
   useEffect(() => {
@@ -47,32 +49,59 @@ export default function SettingsView({ settings, onSave, onClose }: SettingsView
     const val = secretInputs[key];
     if (!val?.trim()) return;
     setSecretBusy((b) => ({ ...b, [key]: true }));
+    setSidecarRestarting(true);
+    setSidecarMsg({ type: 'ok', text: 'Applying key & reloading engine…' });
     const r = await setSecret(key, val.trim());
     setSecretBusy((b) => ({ ...b, [key]: false }));
     if (r.ok) {
       setSecretPresence((p) => ({ ...p, [key]: true }));
       setSecretInputs((i) => ({ ...i, [key]: '' }));
-      setSecretMsg((m) => ({ ...m, [key]: { type: 'ok', text: 'Saved to OS Keyring.' } }));
       // Restart sidecar to pick up new keys
-      await restartSidecar();
+      const rr = await restartSidecar();
+      setSidecarRestarting(false);
+      if (rr.ok) {
+        setSecretMsg((m) => ({ ...m, [key]: { type: 'ok', text: 'Saved to OS Keyring.' } }));
+        setSidecarMsg({ type: 'ok', text: 'Key saved & sidecar reloaded.' });
+        // Refresh provider readiness so new keys take effect immediately.
+        void getSidecarStatus();
+      } else {
+        setSecretMsg((m) => ({ ...m, [key]: { type: 'err', text: rr.error.message } }));
+        setSidecarMsg({ type: 'err', text: rr.error.message });
+      }
     } else {
+      setSidecarRestarting(false);
+      setSidecarMsg({ type: 'err', text: r.error.message });
       setSecretMsg((m) => ({ ...m, [key]: { type: 'err', text: r.error.message } }));
     }
     setTimeout(() => setSecretMsg((m) => { const n = { ...m }; delete (n as Partial<typeof m>)[key]; return n; }), 3000);
+    setTimeout(() => setSidecarMsg(null), 3000);
   }, [secretInputs]);
 
   const handleDeleteSecret = useCallback(async (key: SecretKey) => {
     setSecretBusy((b) => ({ ...b, [key]: true }));
+    setSidecarRestarting(true);
+    setSidecarMsg({ type: 'ok', text: 'Applying key & reloading engine…' });
     const r = await deleteSecret(key);
     setSecretBusy((b) => ({ ...b, [key]: false }));
     if (r.ok) {
       setSecretPresence((p) => ({ ...p, [key]: false }));
-      setSecretMsg((m) => ({ ...m, [key]: { type: 'ok', text: 'Deleted from OS Keyring.' } }));
-      await restartSidecar();
+      const rr = await restartSidecar();
+      setSidecarRestarting(false);
+      if (rr.ok) {
+        setSecretMsg((m) => ({ ...m, [key]: { type: 'ok', text: 'Deleted from OS Keyring.' } }));
+        setSidecarMsg({ type: 'ok', text: 'Key deleted & sidecar reloaded.' });
+        void getSidecarStatus();
+      } else {
+        setSecretMsg((m) => ({ ...m, [key]: { type: 'err', text: rr.error.message } }));
+        setSidecarMsg({ type: 'err', text: rr.error.message });
+      }
     } else {
+      setSidecarRestarting(false);
+      setSidecarMsg({ type: 'err', text: r.error.message });
       setSecretMsg((m) => ({ ...m, [key]: { type: 'err', text: r.error.message } }));
     }
     setTimeout(() => setSecretMsg((m) => { const n = { ...m }; delete (n as Partial<typeof m>)[key]; return n; }), 3000);
+    setTimeout(() => setSidecarMsg(null), 3000);
   }, []);
 
   return (
@@ -175,9 +204,91 @@ export default function SettingsView({ settings, onSave, onClose }: SettingsView
         ))}
       </Section>
 
+      {/* Sidecar restart status */}
+      {sidecarMsg && (
+        <div
+          style={{
+            marginBottom: 24,
+            padding: '10px 14px',
+            borderRadius: 'var(--radius-md)',
+            border: `1px solid ${sidecarMsg.type === 'ok' ? 'var(--success-border)' : 'var(--error-border)'}`,
+            background: sidecarMsg.type === 'ok' ? 'var(--success-bg)' : 'var(--error-bg)',
+            color: sidecarMsg.type === 'ok' ? 'var(--success)' : 'var(--error)',
+            fontSize: 13,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+          }}
+        >
+          {sidecarRestarting && (
+            <span
+              style={{
+                display: 'inline-block',
+                width: 14,
+                height: 14,
+                border: '2px solid currentColor',
+                borderRightColor: 'transparent',
+                borderRadius: '50%',
+                animation: 'spin 0.8s linear infinite',
+              }}
+            />
+          )}
+          <span>{sidecarMsg.text}</span>
+        </div>
+      )}
+
       {/* Sidecar control */}
       <Section title="Sidecar Control" description="Manage the local Nox-AI Node.js intelligence server.">
         <SidecarControl />
+      </Section>
+
+      {/* Updates & Diagnostics */}
+      <Section
+        title="Updates & Diagnostics"
+        description="Manage release channel and export redacted diagnostics for support."
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16, padding: '14px 18px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
+            <div style={{ flex: 1, minWidth: 200 }}>
+              <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-secondary)' }}>Version</div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 4 }}>
+                <span style={{
+                  padding: '2px 8px', borderRadius: 'var(--radius-sm)',
+                  background: 'var(--accent-muted)', color: 'var(--accent)',
+                  fontSize: 11, fontWeight: 700, fontFamily: 'var(--font-mono)'
+                }}>
+                  v2.0.0
+                </span>
+              </div>
+            </div>
+            <div style={{ flex: 1, minWidth: 200 }}>
+              <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-secondary)' }}>Release Channel</div>
+              <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
+                {(['stable', 'beta'] as const).map((ch) => (
+                  <ToggleButton
+                    key={ch}
+                    label={ch.charAt(0).toUpperCase() + ch.slice(1)}
+                    active={draft.releaseChannel === ch}
+                    onClick={() => setDraft((d) => ({ ...d, releaseChannel: ch }))}
+                  />
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div style={{
+            padding: '10px 14px',
+            borderRadius: 'var(--radius-md)',
+            border: '1px solid var(--border-subtle)',
+            background: 'var(--bg-base)',
+            color: 'var(--text-secondary)',
+            fontSize: 12,
+          }}>
+            <strong>Updater Status:</strong> Signed updates configured at release build — zero silent telemetry.
+          </div>
+
+          <DiagnosticsExportButton />
+        </div>
       </Section>
     </div>
   );
@@ -380,4 +491,73 @@ function ghostButtonStyle(disabled = false): React.CSSProperties {
     fontSize: 12, fontWeight: 500, cursor: disabled ? 'not-allowed' : 'pointer',
     transition: 'background var(--transition-fast)',
   };
+}
+
+function DiagnosticsExportButton(): React.ReactElement {
+  const [state, setState] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
+  const [result, setResult] = useState<{ filePath: string; redactedCount: number } | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const handleExport = useCallback(async () => {
+    setState('loading');
+    setErrorMsg(null);
+    setResult(null);
+    const r = await exportDiagnostics();
+    if (r.ok) {
+      setResult({ filePath: r.data.filePath, redactedCount: r.data.redactedCount });
+      setState('success');
+    } else {
+      setErrorMsg(r.error.message);
+      setState('error');
+    }
+  }, []);
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <button
+        onClick={handleExport}
+        disabled={state === 'loading'}
+        style={{
+          padding: '8px 16px', borderRadius: 'var(--radius-md)', border: 'none',
+          background: state === 'loading' ? 'var(--bg-elevated)' : 'var(--accent)',
+          color: state === 'loading' ? 'var(--text-muted)' : '#fff',
+          fontWeight: 600, fontSize: 13, cursor: state === 'loading' ? 'not-allowed' : 'pointer',
+          opacity: state === 'loading' ? 0.6 : 1,
+          display: 'inline-flex', alignItems: 'center', gap: 8,
+        }}
+      >
+        {state === 'loading' ? (
+          <>
+            <span style={{
+              display: 'inline-block', width: 14, height: 14,
+              border: '2px solid currentColor', borderRightColor: 'transparent',
+              borderRadius: '50%', animation: 'spin 0.8s linear infinite',
+            }} />
+            Exporting…
+          </>
+        ) : 'Export Redacted Diagnostics'}
+      </button>
+      {state === 'success' && result && (
+        <div style={{
+          padding: '8px 12px', borderRadius: 'var(--radius-md)',
+          border: '1px solid var(--success-border)', background: 'var(--success-bg)',
+          color: 'var(--success)', fontSize: 12,
+          display: 'flex', flexDirection: 'column', gap: 4,
+        }}>
+          <span>✓ Diagnostics exported successfully</span>
+          <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11 }}>Path: {result.filePath}</span>
+          <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11 }}>Redacted entries: {result.redactedCount}</span>
+        </div>
+      )}
+      {state === 'error' && errorMsg && (
+        <div style={{
+          padding: '8px 12px', borderRadius: 'var(--radius-md)',
+          border: '1px solid var(--error-border)', background: 'var(--error-bg)',
+          color: 'var(--error)', fontSize: 12,
+        }}>
+          ✗ Export failed: {errorMsg}
+        </div>
+      )}
+    </div>
+  );
 }

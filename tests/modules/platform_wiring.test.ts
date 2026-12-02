@@ -26,7 +26,7 @@ describe('platform_wiring', () => {
   it('status() reports module readiness with zero secrets', async () => {
     const platform = await createNoxPlatform();
     const status = platform.status();
-    expect(status.modules.length).toBe(8);
+    expect(status.modules.length).toBe(17);
     expect(status.skills.loaded).toBe(10);
     expect(status.skills.total).toBe(10);
     expect(typeof status.llmProvider.configured).toBe('boolean');

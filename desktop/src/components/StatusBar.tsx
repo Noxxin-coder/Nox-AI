@@ -1,12 +1,32 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { DesktopSettings, SidecarStatus, SystemSnapshot } from '../lib/tauriBridge';
 import { getSidecarStatus, getSystemSnapshot } from '../lib/tauriBridge';
 
 interface StatusBarProps {
   settings: DesktopSettings;
+  activeHub: string;
+  operatingMode?: string;
+  onToggleTheme?: () => void;
+  onToggleSplitPane?: () => void;
+  onRestartSidecar?: () => void;
+  hardwareSummary?: string;
+  todaySpendUsd?: number;
+  onHardwareClick?: () => void;
+  onCostClick?: () => void;
 }
 
-export default function StatusBar({ settings }: StatusBarProps): React.ReactElement {
+export default function StatusBar({
+  settings,
+  activeHub = 'command',
+  operatingMode,
+  onToggleTheme,
+  onToggleSplitPane,
+  onRestartSidecar,
+  hardwareSummary,
+  todaySpendUsd,
+  onHardwareClick,
+  onCostClick,
+}: StatusBarProps): React.ReactElement {
   const [sidecar, setSidecar] = useState<SidecarStatus | null>(null);
   const [snap, setSnap] = useState<SystemSnapshot | null>(null);
   const [sidecarError, setSidecarError] = useState(false);
@@ -17,7 +37,6 @@ export default function StatusBar({ settings }: StatusBarProps): React.ReactElem
     return () => { isMountedRef.current = false; };
   }, []);
 
-  // Poll sidecar status every 3s
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
@@ -31,7 +50,6 @@ export default function StatusBar({ settings }: StatusBarProps): React.ReactElem
     return () => clearTimeout(timer);
   }, []);
 
-  // Poll system snapshot every 5s (pauses when hidden)
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
@@ -47,6 +65,11 @@ export default function StatusBar({ settings }: StatusBarProps): React.ReactElem
 
   const sidecarState = sidecarError ? 'error' : (sidecar?.state ?? 'stopped');
   const stateColor = sidecarStateColor(sidecarState);
+  const mode = operatingMode ?? settings.operatingMode;
+
+  const handleRestart = useCallback(async () => {
+    await onRestartSidecar?.();
+  }, [onRestartSidecar]);
 
   return (
     <div
@@ -66,42 +89,68 @@ export default function StatusBar({ settings }: StatusBarProps): React.ReactElem
         overflow: 'hidden',
       }}
     >
+      {/* Active hub breadcrumb */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, fontWeight: 600, color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
+        <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10 }}>▸</span>
+        <span style={{ color: 'var(--text-primary)' }}>{activeHub}</span>
+      </div>
+
       {/* Sidecar health */}
       <Pill>
         <span className="status-dot" style={{ background: stateColor }} aria-hidden="true" />
-        <span>
-          Sidecar:{' '}
-          <span style={{ color: stateColor, fontWeight: 600 }}>
-            {sidecarState}
-          </span>
-          {sidecar?.port ? ` :${sidecar.port}` : ''}
-        </span>
+        <span style={{ whiteSpace: 'nowrap' }}>Sidecar: {sidecarState}</span>
+        {sidecar?.port && <span style={{ whiteSpace: 'nowrap' }}>:{sidecar.port}</span>}
       </Pill>
 
-      {/* Skills loaded */}
       {sidecar?.skillsLoaded != null && (
-        <Pill>
-          <span style={{ color: 'var(--text-secondary)' }}>
-            {sidecar.skillsLoaded} Skills
-          </span>
-        </Pill>
+        <Pill><span style={{ color: 'var(--text-secondary)' }}>{sidecar.skillsLoaded} Skills</span></Pill>
       )}
-
-      {/* Modules ready */}
       {sidecar?.modulesReady != null && (
-        <Pill>
-          <span style={{ color: 'var(--text-secondary)' }}>
-            {sidecar.modulesReady} Modules
-          </span>
-        </Pill>
+        <Pill><span style={{ color: 'var(--text-secondary)' }}>{sidecar.modulesReady} Modules</span></Pill>
       )}
 
       {/* Operating mode */}
       <Pill>
-        <span style={{ textTransform: 'uppercase', letterSpacing: '0.06em', fontSize: 10, fontWeight: 700 }}>
-          {settings.operatingMode}
-        </span>
+        <span style={{ textTransform: 'uppercase', letterSpacing: '0.06em', fontSize: 10, fontWeight: 700 }}>{mode}</span>
       </Pill>
+
+      {/* Hardware / VRAM pill (clickable → Models & Hardware) */}
+      {onHardwareClick && (
+        <Pill
+          title={hardwareSummary ?? 'Open Models & Hardware'}
+          style={{ cursor: 'pointer' }}
+        >
+          <span
+            role="button"
+            tabIndex={0}
+            aria-label="Open Models and Hardware"
+            onClick={onHardwareClick}
+            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') onHardwareClick(); }}
+            style={{ whiteSpace: 'nowrap' }}
+          >
+            {hardwareSummary ?? 'HW'}
+          </span>
+        </Pill>
+      )}
+
+      {/* Today's spend pill (clickable → FinOps & Budgets) */}
+      {onCostClick && (
+        <Pill
+          title="Open FinOps & Budgets"
+          style={{ cursor: 'pointer' }}
+        >
+          <span
+            role="button"
+            tabIndex={0}
+            aria-label="Open FinOps and Budgets"
+            onClick={onCostClick}
+            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') onCostClick(); }}
+            style={{ whiteSpace: 'nowrap' }}
+          >
+            ${(todaySpendUsd ?? 0).toFixed(2)}
+          </span>
+        </Pill>
+      )}
 
       {/* Spacer */}
       <div style={{ flex: 1 }} />
@@ -109,27 +158,64 @@ export default function StatusBar({ settings }: StatusBarProps): React.ReactElem
       {/* RAM pill */}
       {snap && (
         <Pill title={`${snap.usedRamMib} MiB / ${snap.totalRamMib} MiB`}>
-          <span>
-            RAM {Math.round((snap.usedRamMib / snap.totalRamMib) * 100)}%
-          </span>
+          <span>RAM {Math.round((snap.usedRamMib / snap.totalRamMib) * 100)}%</span>
         </Pill>
       )}
 
       {/* CPU pill */}
       {snap && (
         <Pill title={`${snap.cpuCores} logical cores`}>
-          <span>
-            CPU {Math.round(snap.cpuUsagePercent)}%
-          </span>
+          <span>CPU {Math.round(snap.cpuUsagePercent)}%</span>
         </Pill>
       )}
 
       {/* Restart count badge */}
       {sidecar && sidecar.restartCount > 0 && (
-        <Pill style={{ color: 'var(--warning)' }}>
-          <span>Restarts: {sidecar.restartCount}</span>
-        </Pill>
+        <Pill style={{ color: 'var(--warning)' }}><span>Restarts: {sidecar.restartCount}</span></Pill>
       )}
+
+      {/* Action buttons */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+        <button
+          onClick={handleRestart}
+          disabled={!onRestartSidecar}
+          title="Restart sidecar"
+          aria-label="Restart sidecar"
+          style={{
+            background: 'transparent', border: '1px solid var(--border-muted)',
+            color: 'var(--text-secondary)', padding: '2px 8px', borderRadius: 'var(--radius-sm)',
+            fontSize: 11, cursor: !onRestartSidecar ? 'not-allowed' : 'pointer', flexShrink: 0,
+          }}
+        >
+          ↻
+        </button>
+        <button
+          onClick={onToggleSplitPane}
+          disabled={!onToggleSplitPane}
+          title="Toggle inspector pane"
+          aria-label="Toggle inspector pane"
+          style={{
+            background: 'transparent', border: '1px solid var(--border-muted)',
+            color: 'var(--text-secondary)', padding: '2px 8px', borderRadius: 'var(--radius-sm)',
+            fontSize: 11, cursor: !onToggleSplitPane ? 'not-allowed' : 'pointer', flexShrink: 0,
+          }}
+        >
+          ↕
+        </button>
+        <button
+          onClick={onToggleTheme}
+          disabled={!onToggleTheme}
+          title={settings.theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+          aria-label={settings.theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+          style={{
+            background: 'transparent', border: '1px solid var(--border-muted)',
+            color: 'var(--text-secondary)', padding: '2px 8px', borderRadius: 'var(--radius-sm)',
+            fontSize: 12, cursor: !onToggleTheme ? 'not-allowed' : 'pointer', flexShrink: 0,
+          }}
+        >
+          {settings.theme === 'dark' ? '☀️' : '🌙'}
+        </button>
+      </div>
     </div>
   );
 }

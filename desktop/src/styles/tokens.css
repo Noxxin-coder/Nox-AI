@@ -68,6 +68,43 @@
   --radius-md:   8px;
   --radius-lg:   12px;
   --radius-pill: 9999px;
+
+  /* Command Palette */
+  --palette-bg:        var(--bg-panel);
+  --palette-border:    var(--border-accent);
+  --palette-shadow:    0 8px 32px rgba(0, 0, 0, 0.4);
+  --palette-input-bg:  var(--bg-elevated);
+  --palette-item-hover: var(--accent-muted);
+  --palette-item-active: var(--accent);
+  --palette-empty:     var(--text-muted);
+
+  /* Split pane */
+  --split-bg:          var(--bg-panel);
+  --split-border:      var(--border-subtle);
+  --split-handle-bg:   transparent;
+  --split-handle-hover: var(--accent);
+  --split-handle-width: 6px;
+
+  /* Toast */
+  --toast-bg:          var(--bg-panel);
+  --toast-border:      var(--border-muted);
+  --toast-shadow:      0 4px 16px rgba(0, 0, 0, 0.3);
+  --toast-success-bg:  var(--success-bg);
+  --toast-success-text: var(--success);
+  --toast-error-bg:    var(--error-bg);
+  --toast-error-text:  var(--error);
+  --toast-info-bg:     var(--info-bg);
+  --toast-info-text:   var(--info);
+
+  /* Sidebar */
+  --sidebar-bg:        var(--bg-panel);
+  --sidebar-border:    var(--border-subtle);
+  --sidebar-width:     320px;
+
+  /* TopBar */
+  --topbar-bg:         var(--bg-panel);
+  --topbar-border:     var(--border-subtle);
+  --topbar-h:          48px;
 }
 
 /* ── Light theme ─────────────────────────────────────────── */
@@ -111,6 +148,37 @@
 
   --rail-bg:        #0E1820;   /* Rail stays dark even in light mode */
   --statusbar-bg:   #0E1820;
+
+  /* Command Palette — light */
+  --palette-bg:        var(--bg-panel);
+  --palette-border:    var(--border-accent);
+  --palette-shadow:    0 8px 32px rgba(0, 0, 0, 0.15);
+  --palette-input-bg:  var(--bg-elevated);
+  --palette-item-hover: var(--accent-muted);
+  --palette-item-active: var(--accent);
+  --palette-empty:     var(--text-muted);
+
+  /* Split pane — light */
+  --split-bg:          var(--bg-panel);
+  --split-border:      var(--border-subtle);
+  --split-handle-bg:   transparent;
+  --split-handle-hover: var(--accent);
+  --split-handle-width: 6px;
+
+  /* Toast — light */
+  --toast-bg:          var(--bg-panel);
+  --toast-border:      var(--border-muted);
+  --toast-shadow:      0 4px 16px rgba(0, 0, 0, 0.1);
+
+  /* Sidebar — light */
+  --sidebar-bg:        var(--bg-panel);
+  --sidebar-border:    var(--border-subtle);
+  --sidebar-width:     320px;
+
+  /* TopBar — light */
+  --topbar-bg:         var(--bg-panel);
+  --topbar-border:     var(--border-subtle);
+  --topbar-h:          48px;
 }
 
 /* ── Global reset & base ─────────────────────────────────── */
@@ -180,4 +248,13 @@ p, h1, h2, h3, h4, h5, h6, pre, code, [data-selectable] {
 @keyframes shimmer {
   from { background-position: 200% 0; }
   to   { background-position: -200% 0; }
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes slideIn {
+  from { transform: translateX(100%); opacity: 0; }
+  to   { transform: translateX(0); opacity: 1; }
 }

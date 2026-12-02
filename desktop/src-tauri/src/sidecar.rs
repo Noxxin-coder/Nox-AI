@@ -1,16 +1,17 @@
 use crate::config::{app_data_dir, ConfigStore, DesktopSettings};
 use crate::hardware::get_system_snapshot;
 use crate::logging::{init_logging, log};
-use crate::secrets::{delete_secret, has_secret, set_secret};
+use crate::secrets::{delete_secret, has_secret, read_allowlisted_env_pairs, set_secret};
 use rand::RngCore;
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::AppHandle;
 
 #[derive(Debug, Clone, Serialize)]
@@ -35,6 +36,7 @@ pub struct ReadyzResponse {
 /// Shared sidecar supervision state, managed by Tauri.
 pub struct SidecarState {
     pub child: Mutex<Option<Child>>,
+    pub stdin: Mutex<Option<std::process::ChildStdin>>,
     pub port: Mutex<Option<u16>>,
     pub token: Mutex<Option<String>>,
     pub restart_count: Mutex<u32>,
@@ -45,6 +47,7 @@ impl SidecarState {
     pub fn new() -> Self {
         Self {
             child: Mutex::new(None),
+            stdin: Mutex::new(None),
             port: Mutex::new(None),
             token: Mutex::new(None),
             restart_count: Mutex::new(0),
@@ -78,7 +81,7 @@ fn new_token() -> String {
     let mut rng = rand::thread_rng();
     let mut bytes = [0u8; 32];
     rng.fill_bytes(&mut bytes);
-    format!("{:064x}", u128::from_le_bytes(bytes))
+    bytes.iter().map(|b| format!("{:02x}", b)).collect()
 }
 
 /// Pick a free loopback port by binding:0, then drop the listener.
@@ -94,12 +97,14 @@ fn pick_free_port() -> Result<u16, String> {
 }
 
 /// Build the child-process environment for the sidecar (secrets never on CLI).
+/// Merges any present OS Keyring allowlisted secrets into the env so provider
+/// keys reach the sidecar without being written to disk or passed on the CLI.
 fn sidecar_env(
     app: &AppHandle,
     port: u16,
     token: &str,
     admin_token: &str,
-) -> Result<std::collections::HashMap<String, String>, String> {
+) -> Result<HashMap<String, String>, String> {
     let data_dir = app_data_dir()?;
     let data_dir = data_dir.join("data");
     fs::create_dir_all(&data_dir)
@@ -107,18 +112,40 @@ fn sidecar_env(
     let skills_dir = app
         .path_resolver()
         .resource_dir()
-        .map(|rd| rd.join("skills"))
-        .filter(|p| p.exists());
+        .map(|rd| rd.join("sidecar").join("skills"))
+        .filter(|p| p.exists())
+        .or_else(|| {
+            // Dev-mode fallback: repo root skills/
+            let dev_skills = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../skills");
+            if dev_skills.exists() {
+                Some(dev_skills)
+            } else {
+                None
+            }
+        });
 
-    let mut env = std::collections::HashMap::new();
+    // Internal Rust-only keyring read — raw secrets never reach the WebView.
+    let keyring_env = read_allowlisted_env_pairs();
+    if !keyring_env.is_empty() {
+        log("info", &format!("Injected {} keyring secret(s) into sidecar env", keyring_env.len()));
+    }
+
+    let mut env = HashMap::new();
     env.insert("NOX_HOST".into(), "127.0.0.1".into());
     env.insert("NOX_PORT".into(), port.to_string());
     env.insert("NOX_AUTH_MODE".into(), "token".into());
     env.insert("NOX_API_TOKENS".into(), format!("{token}:desktop"));
     env.insert("NOX_ADMIN_TOKENS".into(), format!("{admin_token}:desktop_admin"));
     env.insert("NOX_DATA_DIR".into(), data_dir.to_string_lossy().into_owned());
+    // Opt the sidecar into stdin-EOF graceful shutdown on Windows.
+    env.insert("NOX_SIDECAR_STDIN_SHUTDOWN".into(), "1".into());
     if let Some(skills_dir) = skills_dir {
         env.insert("NOX_SKILLS_DIR".into(), skills_dir.to_string_lossy().into_owned());
+    }
+    // Merge keyring secrets (never logged, never on CLI).
+    for (k, v) in keyring_env {
+        env.insert(k, v);
     }
     Ok(env)
 }
@@ -134,6 +161,7 @@ fn spawn_sidecar(app: &AppHandle) -> Result<(Child, u16, String), String> {
     let mut child = Command::new("node")
         .arg(&entry)
         .envs(env)
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -141,8 +169,11 @@ fn spawn_sidecar(app: &AppHandle) -> Result<(Child, u16, String), String> {
 
     // Capture startup stderr for diagnostics if it exits immediately.
     let _ = child.stderr.take();
+    // Retain the stdin handle so the Rust host can drop it (closing the pipe)
+    // to trigger the sidecar's stdin-EOF graceful shutdown on Windows.
+    let stdin = child.stdin.take();
 
-    Ok((child, port, token))
+    Ok((child, port, token, stdin))
 }
 
 /// Health-poll the sidecar `/readyz` endpoint.
@@ -164,11 +195,39 @@ fn poll_readyz(port: u16, token: &str) -> Result<ReadyzResponse, String> {
         .map_err(|e| format!("readyz parse error: {e}"))
 }
 
-/// Stop the tracked child process gracefully (SIGTERM then kill).
+/// Stop the tracked child process gracefully.
+///
+/// On Windows, `Child::kill()` does not send POSIX SIGTERM. Instead we close
+/// the piped stdin handle, which triggers the sidecar's stdin-EOF shutdown
+/// path (opt-in via `NOX_SIDECAR_STDIN_SHUTDOWN=1`). We wait up to 5 seconds
+/// polling `try_wait()`, and only call `child.kill()` if the child does not
+/// exit cleanly in time — guaranteeing zero orphan `node.exe` processes.
 fn stop_child(state: &SidecarState) -> Result<(), String> {
+    // Close the piped stdin handle → sidecar receives EOF → graceful shutdown.
+    {
+        let mut stdin_guard = state.stdin.lock().unwrap();
+        if let Some(stdin) = stdin_guard.take() {
+            drop(stdin);
+        }
+    }
+
     let mut child_guard = state.child.lock().unwrap();
     if let Some(mut child) = child_guard.take() {
-        let _ = child.start_kill(); // SIGTERM-equivalent
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match child.try_wait() {
+                Ok(Some(_status)) => break, // exited cleanly
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        break; // timeout — fall through to kill
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                Err(_) => break,
+            }
+        }
+        // Force-kill only if still alive after the graceful window.
+        let _ = child.kill();
         let _ = child.wait();
     }
     *state.port.lock().unwrap() = None;
@@ -216,8 +275,9 @@ pub fn restart_sidecar(
     state: tauri::State<'_, SidecarState>,
 ) -> Result<(), String> {
     stop_child(state)?;
-    let (child, port, token) = spawn_sidecar(&app)?;
+    let (child, port, token, stdin) = spawn_sidecar(&app)?;
     *state.child.lock().unwrap() = Some(child);
+    *state.stdin.lock().unwrap() = stdin;
     *state.port.lock().unwrap() = Some(port);
     *state.token.lock().unwrap() = Some(token);
     *state.restart_count.lock().unwrap() += 1;
@@ -341,5 +401,98 @@ mod tests {
         assert!(port > 0 && port <= 65535);
         // The port should be free immediately after (listener dropped).
         assert!(TcpListener::bind(format!("127.0.0.1:{port}")).is_ok());
+    }
+
+    #[test]
+    fn live_spawn_healthz_readyz_stdin_drop_shutdown() {
+        use std::io::Read;
+
+        let entry = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../dist/src/sidecar.js");
+        if !entry.exists() {
+            eprintln!("skip: dist/src/sidecar.js not built (run npm run build first)");
+            return;
+        }
+
+        let data_dir = std::env::temp_dir().join(format!(
+            "nox-sidecar-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&data_dir);
+        fs::create_dir_all(&data_dir).unwrap();
+
+        let test_port = 43198u16;
+        let test_token = "test-sidecar-token-abc123";
+
+        let mut child = Command::new("node")
+            .arg(&entry)
+            .env("NOX_HOST", "127.0.0.1")
+            .env("NOX_PORT", test_port.to_string())
+            .env("NOX_AUTH_MODE", "token")
+            .env("NOX_API_TOKENS", format!("{test_token}:desktop"))
+            .env("NOX_ADMIN_TOKENS", "test-admin:desktop_admin")
+            .env("NOX_DATA_DIR", &data_dir)
+            .env("NOX_SIDECAR_STDIN_SHUTDOWN", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("failed to spawn sidecar");
+
+        let mut stdin = child.stdin.take().expect("stdin should be piped");
+
+        // Poll /readyz until healthy or timeout (~5s).
+        let client = Client::builder()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .expect("http client");
+        let url = format!("http://127.0.0.1:{test_port}/readyz");
+        let mut readyz_ok = false;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            match client
+                .get(&url)
+                .header("Authorization", format!("Bearer {test_token}"))
+                .send()
+            {
+                Ok(resp) if resp.status().is_success() => {
+                    readyz_ok = true;
+                    break;
+                }
+                _ => {
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+            }
+        }
+        assert!(
+            readyz_ok,
+            "sidecar /readyz did not return 200 within timeout"
+        );
+
+        // Close stdin pipe → triggers stdin-EOF graceful shutdown.
+        drop(stdin);
+
+        // Wait for clean exit (exit code 0).
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut exited_cleanly = false;
+        while Instant::now() < deadline {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    exited_cleanly = status.success();
+                    break;
+                }
+                Ok(None) => {
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                Err(_) => break,
+            }
+        }
+        assert!(
+            exited_cleanly,
+            "sidecar did not exit cleanly (code 0) after stdin EOF"
+        );
+
+        // Cleanup temp data dir.
+        let _ = fs::remove_dir_all(&data_dir);
     }
 }

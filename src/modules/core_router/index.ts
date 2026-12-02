@@ -3,11 +3,13 @@ export {
   ProviderNotConfiguredError,
   NoProviderAvailableError,
   RoutingBudgetExceededError,
+  PrivacyPolicyViolationError,
 } from './errors.js';
 
 export {
   CHAT_CAPABILITIES,
   type Capability,
+  type PrivacyMode,
   CAPABILITY_DESCRIPTIONS,
   type CompletionRequest,
   type CompletionResult,
@@ -48,4 +50,4 @@ export type {
   CoreRouterOptions,
   RouterAuditLogger,
 } from './router.js';
-export { CoreRouter } from './router.js';
+export { CoreRouter, isLocalAdapter } from './router.js';
