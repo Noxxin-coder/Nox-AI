@@ -233,6 +233,6 @@ Desktop version (`noxxin-desktop@2.0.0`) tracks the **Desktop v2.0 ecosystem** (
 
 ## Support
 
-- **Issues**: https://github.com/NOXXIN/AI/issues
+- **Issues**: https://github.com/Noxxin-coder/Nox-AI/issues
 - **Security**: security@noxxin.ai
 - **Docs**: https://noxxin-ai.vercel.app/docs
