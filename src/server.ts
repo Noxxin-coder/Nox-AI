@@ -3430,7 +3430,7 @@ export class NoxServer {
       // Locally the app shell is served at /; on Vercel the static landing page
       // is served at the root and the app lives at /app.
       fileName = onVercel ? 'landing.html' : 'index.html';
-    } else if (pathname === '/app' || pathname === '/app/') {
+    } else if (pathname === '/app' || pathname === '/app/' || pathname === '/app/index.html') {
       fileName = 'index.html';
     } else {
       sendError(response, 404, 'not_found', 'Page not found.');
@@ -3439,9 +3439,11 @@ export class NoxServer {
     const candidates = [
       join(__dirname, 'web', fileName),
       resolve(__dirname, '..', '..', 'src', 'web', fileName),
-      resolve(process.cwd(), 'public', fileName),
-      resolve(process.cwd(), 'public', 'app', fileName),
+      resolve(process.cwd(), 'src', 'web', fileName),
       resolve(process.cwd(), 'dist', 'src', 'web', fileName),
+      ...(fileName === 'index.html'
+        ? [resolve(process.cwd(), 'public', 'app', 'index.html')]
+        : [resolve(process.cwd(), 'public', 'index.html')]),
     ];
     let html: string | undefined;
     for (const candidate of candidates) {

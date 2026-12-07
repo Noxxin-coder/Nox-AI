@@ -1,5 +1,6 @@
+import { mkdirSync } from 'node:fs';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 export type SqlDriverMode = 'file' | 'memory';
 
@@ -22,6 +23,9 @@ export class SqliteDriver {
     if (this.db !== null) return;
     if (this.mode === 'file' && !this.dbPath) {
       throw new Error('dbPath is required for file-mode SqliteDriver.');
+    }
+    if (this.mode === 'file') {
+      mkdirSync(dirname(this.dbPath!), { recursive: true });
     }
     this.db = new DatabaseSync(this.mode === 'memory' ? ':memory:' : this.dbPath!);
     this.exec('PRAGMA journal_mode = WAL;');

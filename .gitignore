@@ -180,3 +180,6 @@ tmp/
 # Vercel CLI link state (never commit)
 .vercel
 .vercel/
+
+.vercel
+.env*
