@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import type {
   Capability,
   CompletionRequest,
@@ -11,8 +12,9 @@ import { CircuitBreakerImpl, isTransientStatus, TransientProviderError, type Cir
 function isLoopbackUrl(baseUrl: string | undefined): boolean {
   if (!baseUrl) return false;
   try {
-    const hostname = new URL(baseUrl).hostname.toLowerCase();
-    return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1' || hostname.startsWith('127.');
+    const clean = new URL(baseUrl).hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+    if (clean === 'localhost' || clean === '127.0.0.1' || clean === '::1') return true;
+    return isIP(clean) === 4 && clean.startsWith('127.');
   } catch {
     return false;
   }
@@ -24,7 +26,12 @@ function isLoopbackUrl(baseUrl: string | undefined): boolean {
  */
 export function isLocalAdapter(registration: ProviderRegistration): boolean {
   const id = registration.id.toLowerCase();
+  const kind = registration.kind.toLowerCase();
+  if (id === 'noxxin-cloud' || id.includes('sovereign-cloud') || kind === 'sovereign-cloud') return false;
   if (id.includes('gemini') || id.includes('anthropic') || id.includes('openai')) return false;
+  if (id === 'noxxin-native' || kind === 'sovereign-local') {
+    return registration.baseUrl ? isLoopbackUrl(registration.baseUrl) : true;
+  }
   if (id.includes('ollama') || id.includes('llama')) return true;
   return isLoopbackUrl(registration.baseUrl);
 }

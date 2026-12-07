@@ -1,6 +1,8 @@
 import { StudioAccessError, StudioAssetError } from './errors.js';
 import type { StudioAdapter, StudioJob, MediaType, JobStatus } from './types.js';
 import type { StudioAssetStore } from './asset_store.js';
+import { PrivacyPolicyViolationError } from '../core_router/errors.js';
+import type { PrivacyMode } from '../core_router/provider_types.js';
 
 export type AdapterLicenseInfo = import('./types.js').AdapterLicenseInfo;
 export type StudioAdapterExtended = StudioAdapter;
@@ -61,10 +63,23 @@ export class StudioWorkerRunner {
     this.timeoutMs = options.timeoutMs ?? 300000;
   }
 
-  async submit(userId: string, prompt: string, mediaType: MediaType, parameters?: Record<string, unknown>): Promise<RunnerJobRecord> {
+  async submit(
+    userId: string,
+    prompt: string,
+    mediaType: MediaType,
+    parameters?: Record<string, unknown>,
+    options?: { privacyMode?: PrivacyMode },
+  ): Promise<RunnerJobRecord> {
     const adapter = this.adapters[mediaType];
     if (!adapter) {
       throw new Error(`No adapter configured for media type "${mediaType}".`);
+    }
+
+    const mode = adapter.mode ?? (adapter.configured ? 'cloud_api' : 'not_running');
+    if (options?.privacyMode === 'local' && mode === 'cloud_api') {
+      throw new PrivacyPolicyViolationError(
+        `privacyMode "local" blocks cloud Studio worker for "${mediaType}". Configure a loopback Sovereign local worker instead.`,
+      );
     }
 
     const job: RunnerJobRecord = {

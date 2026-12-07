@@ -1,0 +1,54 @@
+# Self-Hosted Sovereign GPU Cloud for NOXXIN AI (vLLM OpenAI-compatible server)
+# Usage:
+#   1. Place your quantized or HF model directory under ./exports/
+#   2. Create a .env file next to this compose file with:
+#        VLLM_API_KEY=<generate with: openssl rand -hex 32>
+#        NOXXIN_MODEL_PATH=/models/noxxin-core-v1/merged-hf
+#        NOXXIN_SERVED_MODEL=noxxin-core-cloud
+#   3. Front with TLS (Caddy, Nginx, Cloudflare Tunnel, or Tailscale Serve) before public exposure.
+#   4. Configure NOXXIN AI backend env vars:
+#        NOX_SOVEREIGN_CLOUD_URL=https://your-gpu-host.example.com
+#        NOX_SOVEREIGN_CLOUD_KEY=<same VLLM_API_KEY>
+#        NOX_SOVEREIGN_CLOUD_MODEL=noxxin-core-cloud
+
+services:
+  noxxin-vllm:
+    image: vllm/vllm-openai:latest
+    container_name: noxxin-sovereign-vllm
+    restart: unless-stopped
+    ports:
+      # Bind only to loopback by default so a TLS reverse proxy terminates external HTTPS.
+      - "127.0.0.1:8000:8000"
+    environment:
+      VLLM_API_KEY: "${NOX_SOVEREIGN_CLOUD_KEY:-${VLLM_API_KEY:?VLLM_API_KEY must be set in your environment or .env}}"
+      HUGGING_FACE_HUB_TOKEN: "${HF_TOKEN:-}"
+    volumes:
+      - ./exports:/models:ro
+    command:
+      - "--model"
+      - "${NOXXIN_MODEL_PATH:-/models/noxxin-core-v1/merged-hf}"
+      - "--served-model-name"
+      - "${NOXXIN_SERVED_MODEL:-noxxin-core-cloud}"
+      - "--api-key"
+      - "${NOX_SOVEREIGN_CLOUD_KEY:-${VLLM_API_KEY:?VLLM_API_KEY must be set}}"
+      - "--disable-fastapi-docs"
+      - "--max-model-len"
+      - "${VLLM_MAX_MODEL_LEN:-8192}"
+      - "--gpu-memory-utilization"
+      - "${VLLM_GPU_MEMORY_UTILIZATION:-0.90}"
+    ipc: host
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health').read()\""]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 90s
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

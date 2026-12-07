@@ -32,7 +32,7 @@ export const CAPABILITY_DESCRIPTIONS: Record<Capability, string> = {
 export interface CompletionRequest {
   readonly messages: readonly ChatMessage[];
   readonly capability: Capability;
-  readonly mode: string;
+  readonly mode?: string;
   readonly maxTokens?: number;
   readonly temperature?: number;
   readonly signal?: AbortSignal;

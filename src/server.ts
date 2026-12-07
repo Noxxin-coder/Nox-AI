@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { appendFile, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
@@ -23,7 +23,17 @@ import {
 } from './providers/openaiCompatible.js';
 import { createNoxPlatform, type NoxPlatform, type PlatformChatRequest } from './modules/platform.js';
 import { PrivacyPolicyViolationError } from './modules/core_router/index.js';
-import { BudgetExceededError } from './modules/local_models/index.js';
+import {
+  BudgetExceededError,
+  BinaryNotFoundError,
+  BinaryChecksumError,
+  ModelHubError,
+  SovereignEngineError,
+  BINARY_CATALOG,
+  type BinaryKind,
+  type PrivacyMode,
+  type SovereignModelRole,
+} from './modules/local_models/index.js';
 import { PermissionRequiredError } from './modules/tool_gateway/index.js';
 import { PRIME_MODES, type PrimeMode } from './modules/agent_orchestrator/index.js';
 import { ApprovalRequiredError, SAFE_COMMAND_PRESETS, type SafeCommandPreset } from './modules/control_engine/index.js';
@@ -62,6 +72,7 @@ import {
   SkillEvalValidationError,
   SkillEvalFeatureNotFoundError,
   SkillEvalProviderNotConfiguredError,
+  DatasetConsentError,
   type SkillEvalRunRequest,
 } from './modules/labs_evolution/index.js';
 
@@ -229,7 +240,7 @@ export class NoxServer {
     return { host: this.host, port: address.port };
   }
 
-  async start(): Promise<void> {
+  async start(): Promise<{ port: number; token: string }> {
     await mkdir(this.dataDirectory, { recursive: true });
     await this.store.initialize();
     await this.readStoredSettings();
@@ -247,7 +258,12 @@ export class NoxServer {
       this.server.listen(this.port, this.host);
     });
     this.listening = true;
-    await this.ensurePlatform();
+    const platform = await this.ensurePlatform();
+    try {
+      await platform.sovereignEngine.autoResumeLastModel();
+    } catch {
+      // Non-fatal: server starts cleanly even if auto-resume of a previous .gguf model fails.
+    }
     const instance: InstanceInfo = { pid: process.pid, port: this.address.port, token: this.token };
     const temporaryInstancePath = `${this.instanceFile}.${randomBytes(8).toString('hex')}.tmp`;
     try {
@@ -268,6 +284,7 @@ export class NoxServer {
       });
       throw error;
     }
+    return { port: this.address.port, token: this.token };
   }
 
   async stop(): Promise<void> {
@@ -293,6 +310,7 @@ export class NoxServer {
     // Close the platform (and its SQLite memory engine) to release file locks
     // before temp directories are cleaned up. Prevents Windows EBUSY errors.
     if (this.platformInitialized && this.platform) {
+      await this.platform.sovereignEngine.stop();
       this.platform.close();
     }
     let cleanupError: unknown;
@@ -460,13 +478,28 @@ export class NoxServer {
       queryUserId: url.searchParams.get('userId'),
     };
 
+    if (
+      authMode === 'local'
+      && !input.userIdHeader
+      && !input.queryUserId
+      && (url.pathname.startsWith('/api/v1/sovereign/') || url.pathname.startsWith('/api/v1/studio/'))
+      && input.authorizationHeader?.startsWith('Bearer ')
+    ) {
+      const candidate = input.authorizationHeader.slice('Bearer '.length).trim();
+      const candBuf = Buffer.from(candidate, 'utf8');
+      const tokBuf = Buffer.from(this.token, 'utf8');
+      if (candBuf.length > 0 && candBuf.length === tokBuf.length && timingSafeEqual(candBuf, tokBuf)) {
+        return { userId: 'local-user' };
+      }
+    }
+
     try {
       const identity = resolveRequestIdentity(input, {
         authMode,
         apiTokens: process.env.NOX_API_TOKENS,
       });
       return { userId: identity.userId };
-      } catch (error) {
+    } catch (error) {
       if (error instanceof UnauthorizedIdentityError) {
         if (authMode === 'token') {
           sendError(response, 401, 'unauthorized', error.message);
@@ -519,7 +552,7 @@ export class NoxServer {
     }
   }
 
-  private async ensurePlatform(): Promise<NoxPlatform> {
+  public async ensurePlatform(): Promise<NoxPlatform> {
     let platform = this.platform;
     if (!platform) {
       platform = await createNoxPlatform({
@@ -544,7 +577,7 @@ export class NoxServer {
     if (pathname === '/api/v1/studio/jobs' || pathname.startsWith('/v1/images') || pathname.startsWith('/v1/audio') || pathname.startsWith('/v1/videos')) {
       return this.studioLimiter;
     }
-    if (pathname.startsWith('/api/v1/knowledge/') || pathname.startsWith('/api/v1/studio/') || pathname.startsWith('/api/v1/memory') || pathname.startsWith('/api/v1/conversations') || pathname.startsWith('/api/v1/mcp/') || pathname.startsWith('/api/v1/research/') || pathname.startsWith('/api/v1/workspaces') || pathname.startsWith('/api/v1/prime/') || pathname.startsWith('/api/v1/control/') || pathname.startsWith('/api/v1/dev/') || pathname.startsWith('/api/v1/data/') || pathname.startsWith('/api/v1/plugins') || pathname.startsWith('/api/v1/labs/evals') || pathname.startsWith('/api/v1/hardware/') || pathname.startsWith('/api/v1/models/') || pathname.startsWith('/api/v1/finops/') || pathname.startsWith('/v1/')) {
+    if (pathname.startsWith('/api/v1/knowledge/') || pathname.startsWith('/api/v1/studio/') || pathname.startsWith('/api/v1/memory') || pathname.startsWith('/api/v1/conversations') || pathname.startsWith('/api/v1/mcp/') || pathname.startsWith('/api/v1/research/') || pathname.startsWith('/api/v1/workspaces') || pathname.startsWith('/api/v1/prime/') || pathname.startsWith('/api/v1/control/') || pathname.startsWith('/api/v1/dev/') || pathname.startsWith('/api/v1/data/') || pathname.startsWith('/api/v1/plugins') || pathname.startsWith('/api/v1/labs/evals') || pathname.startsWith('/api/v1/labs/dataset/') || pathname.startsWith('/api/v1/hardware/') || pathname.startsWith('/api/v1/models/') || pathname.startsWith('/api/v1/sovereign/') || pathname.startsWith('/api/v1/finops/') || pathname.startsWith('/v1/')) {
       return this.generalLimiter;
     }
     return null;
@@ -1592,6 +1625,240 @@ export class NoxServer {
       return;
     }
 
+    // ── M13–M16: Sovereign Local AI & Model Hub routes ─────────────────────
+
+    if (url.pathname === '/api/v1/sovereign/status' && request.method === 'GET') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const platform = await this.ensurePlatform();
+      const [engine, binaries] = await Promise.all([
+        platform.sovereignEngine.getStatus(),
+        platform.binaryManager.getStatus(),
+      ]);
+      sendJson(response, 200, {
+        engine,
+        binaries,
+        embeddings: {
+          id: platform.sovereignEmbeddings.id,
+          model: platform.sovereignEmbeddings.model,
+          configured: platform.sovereignEmbeddings.isConfigured(),
+        },
+        cloud: platform.sovereignCloud.getStatus(),
+        installedModels: platform.modelHub.listInstalled(),
+      });
+      return;
+    }
+
+    if (url.pathname === '/api/v1/sovereign/onboarding' && request.method === 'GET') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const platform = await this.ensurePlatform();
+      const onboarding = await platform.sovereignEngine.getOnboardingState();
+      sendJson(response, 200, onboarding);
+      return;
+    }
+
+    if (url.pathname === '/api/v1/sovereign/setup' && request.method === 'POST') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const body = await readJson(request);
+      const catalogId = isRecord(body) && typeof body.catalogId === 'string' && body.catalogId.trim()
+        ? body.catalogId.trim()
+        : undefined;
+      const allowBinaryDownload = isRecord(body) && typeof body.allowBinaryDownload === 'boolean'
+        ? body.allowBinaryDownload
+        : undefined;
+      const platform = await this.ensurePlatform();
+      const result = await platform.sovereignEngine.setupRecommended({ catalogId, allowBinaryDownload });
+      await platform.auditLogger.log({
+        actor: identity.userId,
+        action: 'sovereign.setup',
+        target: result.modelId ?? catalogId ?? 'recommended',
+        outcome: result.ok ? 'success' : 'error',
+        ...(result.errorCode ? { metadata: { errorCode: result.errorCode } } : {}),
+      });
+      if (!result.ok) {
+        const status = result.errorCode === 'BINARY_NOT_FOUND' ? 424 : 502;
+        sendJson(response, status, { error: { code: result.errorCode ?? 'SETUP_FAILED', message: result.message }, ...result });
+        return;
+      }
+      sendJson(response, 200, result);
+      return;
+    }
+
+    if (url.pathname === '/api/v1/sovereign/catalog' && request.method === 'GET') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const platform = await this.ensurePlatform();
+      const profile = await platform.hardwareProfiler.getProfile(false);
+      sendJson(response, 200, {
+        models: platform.modelHub.listCatalog(),
+        recommendationId: platform.modelHub.recommendCatalogId(profile),
+      });
+      return;
+    }
+
+    if (url.pathname === '/api/v1/sovereign/models' && request.method === 'GET') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const platform = await this.ensurePlatform();
+      sendJson(response, 200, {
+        models: platform.modelHub.listInstalled(),
+        activeModelId: platform.sovereignEngine.getLastActiveModelId(),
+      });
+      return;
+    }
+
+    if (url.pathname === '/api/v1/sovereign/models/download' && request.method === 'POST') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const body = await readJson(request);
+      if (!isRecord(body) || typeof body.catalogId !== 'string' || !body.catalogId.trim()) {
+        sendError(response, 400, 'invalid_request', 'catalogId string is required.');
+        return;
+      }
+      const platform = await this.ensurePlatform();
+      try {
+        const model = await platform.modelHub.downloadModel(body.catalogId.trim(), {
+          ...(typeof body.expectedSha256 === 'string' ? { expectedSha256: body.expectedSha256 } : {}),
+        });
+        await platform.auditLogger.log({ actor: identity.userId, action: 'sovereign.model.download', target: model.id, outcome: 'success' });
+        sendJson(response, 201, { model });
+      } catch (err) {
+        if (err instanceof ModelHubError) {
+          sendError(response, err.code === 'UNKNOWN_CATALOG_MODEL' ? 404 : 400, err.code, err.message);
+          return;
+        }
+        sendError(response, 502, 'MODEL_DOWNLOAD_FAILED', err instanceof Error ? err.message : 'Download failed.');
+      }
+      return;
+    }
+
+    if (url.pathname === '/api/v1/sovereign/models/import' && request.method === 'POST') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const body = await readJson(request);
+      if (!isRecord(body) || typeof body.path !== 'string' || !body.path.trim()) {
+        sendError(response, 400, 'invalid_request', 'A valid local .gguf file path is required.');
+        return;
+      }
+      const platform = await this.ensurePlatform();
+      try {
+        const validRoles: SovereignModelRole[] = ['chat', 'coding', 'reasoning', 'embedding', 'audio', 'image'];
+        const role = typeof body.role === 'string' && validRoles.includes(body.role as SovereignModelRole)
+          ? (body.role as SovereignModelRole)
+          : undefined;
+        const model = await platform.modelHub.importLocalModel(body.path.trim(), {
+          ...(typeof body.name === 'string' ? { name: body.name } : {}),
+          ...(role ? { role } : {}),
+          ...(typeof body.id === 'string' ? { id: body.id } : {}),
+          ...(typeof body.copyFile === 'boolean' ? { copyFile: body.copyFile } : {}),
+        });
+        await platform.auditLogger.log({ actor: identity.userId, action: 'sovereign.model.import', target: model.id, outcome: 'success' });
+        sendJson(response, 201, { model });
+      } catch (err) {
+        if (err instanceof ModelHubError) {
+          sendError(response, 400, err.code, err.message);
+          return;
+        }
+        sendError(response, 500, 'MODEL_IMPORT_FAILED', err instanceof Error ? err.message : 'Import failed.');
+      }
+      return;
+    }
+
+    if (url.pathname === '/api/v1/sovereign/models/start' && request.method === 'POST') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const body = await readJson(request);
+      if (!isRecord(body) || typeof body.modelId !== 'string' || !body.modelId.trim()) {
+        sendError(response, 400, 'invalid_request', 'modelId string is required.');
+        return;
+      }
+      const platform = await this.ensurePlatform();
+      try {
+        const status = await platform.sovereignEngine.startModel(body.modelId.trim(), {
+          ...(typeof body.contextSize === 'number' ? { contextSize: body.contextSize } : {}),
+          ...(typeof body.gpuLayers === 'number' ? { gpuLayers: body.gpuLayers } : {}),
+        });
+        await platform.auditLogger.log({ actor: identity.userId, action: 'sovereign.engine.start', target: body.modelId.trim(), outcome: 'success' });
+        sendJson(response, 200, { status });
+      } catch (err) {
+        if (err instanceof SovereignEngineError) {
+          const httpCode = err.code === 'MODEL_NOT_FOUND' ? 404 : err.code === 'BINARY_NOT_FOUND' ? 424 : 500;
+          sendError(response, httpCode, err.code, err.message);
+          return;
+        }
+        sendError(response, 500, 'ENGINE_START_FAILED', err instanceof Error ? err.message : 'Failed to start Sovereign Engine.');
+      }
+      return;
+    }
+
+    if (url.pathname === '/api/v1/sovereign/models/stop' && request.method === 'POST') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const platform = await this.ensurePlatform();
+      await platform.sovereignEngine.stop();
+      await platform.auditLogger.log({ actor: identity.userId, action: 'sovereign.engine.stop', target: 'llama-server', outcome: 'success' });
+      sendJson(response, 200, { status: await platform.sovereignEngine.getStatus() });
+      return;
+    }
+
+    const sovereignModelDeleteMatch = /^\/api\/v1\/sovereign\/models\/([^/]+)$/.exec(url.pathname);
+    if (sovereignModelDeleteMatch && request.method === 'DELETE') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const modelId = decodeURIComponent(sovereignModelDeleteMatch[1]);
+      const platform = await this.ensurePlatform();
+      const status = await platform.sovereignEngine.getStatus();
+      if (status.running && status.modelId === modelId) {
+        await platform.sovereignEngine.stop();
+      }
+      if (platform.sovereignEngine.getLastActiveModelId() === modelId) {
+        platform.sovereignEngine.setLastActiveModelId(null);
+      }
+      const deleted = platform.modelHub.deleteModel(modelId);
+      if (!deleted) {
+        sendError(response, 404, 'MODEL_NOT_FOUND', `Installed model "${modelId}" was not found.`);
+        return;
+      }
+      await platform.auditLogger.log({ actor: identity.userId, action: 'sovereign.model.delete', target: modelId, outcome: 'success' });
+      sendJson(response, 200, { deleted: true, modelId });
+      return;
+    }
+
+    if (url.pathname === '/api/v1/sovereign/binaries/download' && request.method === 'POST') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const body = await readJson(request);
+      if (!isRecord(body) || typeof body.kind !== 'string' || !(body.kind in BINARY_CATALOG)) {
+        sendError(response, 400, 'invalid_request', `kind must be one of: ${Object.keys(BINARY_CATALOG).join(', ')}.`);
+        return;
+      }
+      const platform = await this.ensurePlatform();
+      try {
+        const result = await platform.binaryManager.downloadBinary(body.kind as BinaryKind, {
+          ...(typeof body.expectedSha256 === 'string' ? { expectedSha256: body.expectedSha256 } : {}),
+        });
+        await platform.auditLogger.log({ actor: identity.userId, action: 'sovereign.binary.download', target: body.kind, outcome: 'success' });
+        sendJson(response, 200, { result });
+      } catch (err) {
+        if (err instanceof BinaryNotFoundError) {
+          sendError(response, 400, err.code, err.message);
+          return;
+        }
+        if (err instanceof BinaryChecksumError) {
+          sendError(response, 422, err.code, err.message);
+          return;
+        }
+        if (err instanceof SecurityError) {
+          sendError(response, 403, 'SECURITY_ERROR', err.message);
+          return;
+        }
+        sendError(response, 502, 'BINARY_DOWNLOAD_FAILED', err instanceof Error ? err.message : 'Binary download failed.');
+      }
+      return;
+    }
+
     // ── M6/M7: MCP Client, Deep Research & NOXXIN PRIME DAG routes ─────────
 
     if (url.pathname === '/api/v1/mcp/servers' && request.method === 'GET') {
@@ -2585,6 +2852,41 @@ export class NoxServer {
       return;
     }
 
+    if (url.pathname === '/api/v1/labs/dataset/export' && request.method === 'POST') {
+      const identity = this.resolveMemoryIdentity(request, new URL(request.url ?? '/', `http://${request.headers.host}`), response);
+      if (!identity) return;
+      const body = await readJson(request);
+      if (!isRecord(body)) {
+        sendError(response, 400, 'CONSENT_REQUIRED', 'JSON body with consentConfirmed: true is required.');
+        return;
+      }
+      const platform = await this.ensurePlatform();
+      try {
+        const result = platform.datasetExporter.exportChatMlDataset({
+          userId: identity.userId,
+          consentConfirmed: body.consentConfirmed === true,
+          ...(typeof body.maxRecords === 'number' ? { maxRecords: body.maxRecords } : {}),
+          ...(typeof body.includeConversations === 'boolean' ? { includeConversations: body.includeConversations } : {}),
+          ...(typeof body.includeEvalCases === 'boolean' ? { includeEvalCases: body.includeEvalCases } : {}),
+        });
+        await platform.auditLogger.log({
+          actor: identity.userId,
+          action: 'labs.dataset.export',
+          target: 'chatml-jsonl',
+          outcome: 'success',
+          metadata: { recordCount: result.recordCount, redactedCount: result.redactedCount },
+        });
+        sendJson(response, 200, result);
+      } catch (err) {
+        if (err instanceof DatasetConsentError) {
+          sendError(response, 400, err.code, err.message);
+          return;
+        }
+        sendError(response, 500, 'DATASET_EXPORT_FAILED', err instanceof Error ? err.message : 'Dataset export failed.');
+      }
+      return;
+    }
+
     // ── Studio routes ──────────────────────────────────────────────────────
 
     if (url.pathname === '/api/v1/studio/adapters' && request.method === 'GET') {
@@ -2594,6 +2896,7 @@ export class NoxServer {
       const adapters = Object.entries(platform.studioAdapters).map(([mediaType, adapter]) => ({
         mediaType,
         configured: adapter.configured ?? false,
+        mode: adapter.mode ?? (adapter.configured ? 'cloud_api' : 'not_running'),
         licenseInfo: adapter.licenseInfo,
         estimatedCostPerUnit: adapter.estimatedCostPerUnit,
       }));
@@ -2618,26 +2921,48 @@ export class NoxServer {
         sendError(response, 400, 'invalid_request', `mediaType must be one of: ${validMediaTypes.join(', ')}.`);
         return;
       }
+      const privacyMode: PrivacyMode | undefined =
+        typeof body.privacyMode === 'string' && ['local', 'hybrid', 'cloud'].includes(body.privacyMode)
+          ? (body.privacyMode as PrivacyMode)
+          : undefined;
       const platform = await this.ensurePlatform();
       const quotaAction: QuotaAction = body.mediaType === '3d' ? '3d' : (body.mediaType as QuotaAction);
       const quotaOk = await this.consumeQuota(identity.userId, quotaAction, response);
       if (!quotaOk) return;
-      const job = await platform.studioRunner.submit(
-        identity.userId,
-        body.prompt.trim(),
-        body.mediaType as MediaType,
-        isRecord(body.parameters) ? body.parameters : undefined,
-      );
       const reservedAmount = (await platform.quotaManager.getStatus(identity.userId)).weights[quotaAction];
-      void this.refundOnFailure(platform, identity.userId, job.id, reservedAmount);
-      if (this.serverlessSync) {
-        // Serverless containers freeze after the response; settle fast jobs
-        // (e.g. offline document renders) before responding so they don't strand.
-        const settled = await platform.studioRunner.waitForJob(identity.userId, job.id, 25_000);
-        sendJson(response, 200, { job: settled ?? job });
-        return;
+      try {
+        const job = await platform.studioRunner.submit(
+          identity.userId,
+          body.prompt.trim(),
+          body.mediaType as MediaType,
+          isRecord(body.parameters) ? body.parameters : undefined,
+          privacyMode ? { privacyMode } : undefined,
+        );
+        void this.refundOnFailure(platform, identity.userId, job.id, reservedAmount);
+        if (this.serverlessSync) {
+          // Serverless containers freeze after the response; settle fast jobs
+          // (e.g. offline document renders) before responding so they don't strand.
+          const settled = await platform.studioRunner.waitForJob(identity.userId, job.id, 25_000);
+          sendJson(response, 200, { job: settled ?? job });
+          return;
+        }
+        sendJson(response, 202, { job });
+      } catch (err) {
+        if (reservedAmount > 0) {
+          try {
+            await platform.quotaManager.refund(identity.userId, reservedAmount, 'studio_submit_failed');
+          } catch { /* ignore */ }
+        }
+        if (err instanceof PrivacyPolicyViolationError) {
+          sendError(response, 403, 'PRIVACY_POLICY_VIOLATION', err.message);
+          return;
+        }
+        if (err instanceof ProviderNotConfiguredError) {
+          sendError(response, 503, 'PROVIDER_NOT_CONFIGURED', err.message);
+          return;
+        }
+        sendError(response, 500, 'studio_submit_failed', err instanceof Error ? err.message : 'Studio submission failed.');
       }
-      sendJson(response, 202, { job });
       return;
     }
 

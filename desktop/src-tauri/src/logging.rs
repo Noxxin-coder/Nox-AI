@@ -12,6 +12,7 @@ const REDACT_KEYS: &[&str] = &[
     "NOX_ANTHROPIC_API_KEY",
     "NOX_PROVIDER_API_KEY",
     "NOX_PROVIDER_BASE_URL",
+    "NOX_SOVEREIGN_CLOUD_KEY",
     "BRAVE_SEARCH_API_KEY",
     "TAVILY_API_KEY",
     "sessionToken",
@@ -23,25 +24,51 @@ const REDACT_KEYS: &[&str] = &[
 /// Handles `KEY=VALUE`, `"key":"value"`, `key: value`, and `Bearer <token>` forms.
 pub fn redact(message: &str) -> String {
     let mut out = message.to_string();
-    // Bearer tokens
-    out = out.replace("Bearer ", "Bearer [REDACTED] ");
+    // Redact Bearer tokens (removing the token itself)
+    let mut pos = 0;
+    while let Some(idx) = out[pos..].find("Bearer ") {
+        let start = pos + idx + "Bearer ".len();
+        let end = out[start..]
+            .char_indices()
+            .find(|(_, c)| matches!(c, ',' | '}' | '"' | '\n' | '\r' | ' '))
+            .map(|(i, _)| start + i)
+            .unwrap_or(out.len());
+        if end > start {
+            out.replace_range(start..end, "[REDACTED]");
+            pos = start + "[REDACTED]".len();
+        } else {
+            pos = end;
+        }
+    }
     for key in REDACT_KEYS {
-        let patterns = [
-            format!("{}=", key),
-            format!("{}: ", key),
-            format!("\"{}\"", key),
-        ];
-        for pat in &patterns {
-            if let Some(idx) = out.find(pat) {
-                let start = idx + pat.len();
+        let kv_patterns = [format!("{}=", key), format!("{}: ", key)];
+        for pat in &kv_patterns {
+            let mut search_pos = 0;
+            while let Some(idx) = out[search_pos..].find(pat) {
+                let start = search_pos + idx + pat.len();
                 let end = out[start..]
                     .char_indices()
-                    .find(|(_, c)| matches!(c, ',' | '}' | '"' | '\n' | ' '))
+                    .find(|(_, c)| matches!(c, ',' | '}' | '"' | '\n' | '\r' | ' '))
                     .map(|(i, _)| start + i)
                     .unwrap_or(out.len());
                 if end > start {
                     out.replace_range(start..end, "[REDACTED]");
+                    search_pos = start + "[REDACTED]".len();
+                } else {
+                    search_pos = end;
                 }
+            }
+        }
+        let json_pat = format!("\"{}\":\"", key);
+        let mut search_pos = 0;
+        while let Some(idx) = out[search_pos..].find(&json_pat) {
+            let start = search_pos + idx + json_pat.len();
+            if let Some(rel_end) = out[start..].find('"') {
+                let end = start + rel_end;
+                out.replace_range(start..end, "[REDACTED]");
+                search_pos = start + "[REDACTED]".len() + 1;
+            } else {
+                break;
             }
         }
     }

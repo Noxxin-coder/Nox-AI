@@ -1,12 +1,12 @@
 {
   "productName": "NOXXIN AI",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "identifier": "com.noxxin.ai",
   "build": {
     "beforeBuildCommand": "npm run build",
     "beforeDevCommand": "npm run dev",
-    "devPath": "http://localhost:1420",
-    "distDir": "../dist"
+    "devUrl": "http://localhost:1420",
+    "frontendDist": "../dist"
   },
   "app": {
     "windows": [
@@ -22,42 +22,34 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:;"
+      "csp": "default-src 'self'; connect-src 'self' http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:;",
+      "capabilities": ["default"]
     }
   },
-  "tauri": {
-    "capabilities": [
-      "capabilities/default.json"
+  "bundle": {
+    "active": true,
+    "targets": ["nsis", "msi"],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
     ],
-    "bundle": {
-      "active": true,
-      "targets": ["nsis", "msi"],
-      "identifier": "com.noxxin.ai",
-      "icon": [
-        "icons/32x32.png",
-        "icons/128x128.png",
-        "icons/128x128@2x.png",
-        "icons/icon.ico"
-      ],
-      "resources": [
-        "resources/sidecar/**/*"
-      ],
-      "publisher": "NOXXIN CREATIVES",
-      "category": "DeveloperTool",
-      "shortDescription": "Universal Local-First AI Desktop Operating Environment",
-      "windows": {
-        "nsis": {
-          "installMode": "currentUser"
-        }
-      },
-      "linux": {
-        "deb": {
-          "depends": ["libwebkit2gtk-4.1-0"]
-        }
+    "resources": [
+      "resources/sidecar/**/*"
+    ],
+    "publisher": "NOXXIN CREATIVES",
+    "category": "DeveloperTool",
+    "shortDescription": "Universal Local-First AI Desktop Operating Environment",
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
       }
     },
-    "security": {
-      "csp": "default-src 'self'; connect-src 'self' http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:;"
+    "linux": {
+      "deb": {
+        "depends": ["libwebkit2gtk-4.1-0"]
+      }
     }
   }
 }

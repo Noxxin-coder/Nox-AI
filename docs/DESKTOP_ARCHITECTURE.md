@@ -941,9 +941,41 @@ New **Updates & Diagnostics** card in Settings:
 - `.gitignore`/`.vercelignore` exclude `desktop/src-tauri/resources/`
 - Root `desktop:stage` / `desktop:build` scripts
 
-**Not Completed (future):**
-- Automated GitHub Release creation (optional `softprops/action-gh-release` job)
-- Windows Authenticode signing in CI (requires EV cert secrets)
+**Not Completed (future at M12):**
 - Auto-update channel endpoints (`/api/updater/...`) — placeholder in `tauri.conf.json`
 - Linux/macOS code signing (Apple Developer ID, Snapcraft)
+
+---
+
+## 19. Phases M13–M16 — Sovereign Local AI, Bundled Runtime Packaging & Model Factory (v2.1.0)
+
+### 19.1 Overview
+Phases M13–M16 complete NOXXIN AI v2.1.0 Sovereign Edition: users can install the Windows `.exe` / `.msi` without pre-installing Node.js (`runtime/node.exe` bundled via `--bundle-node`) and chat with zero external API keys using the built-in Sovereign Engine (`llama-server` on loopback `127.0.0.1`), local vector embeddings, Sovereign Studio workers, and the consent-gated ChatML Model Factory.
+
+### 19.2 Sovereign Local Engine & Model Hub (`src/modules/local_models/`, `src/modules/core_router/`)
+| Module | Responsibility |
+|---|---|
+| `binary_manager.ts` | Resolves & verifies (`SHA-256`) managed/env/`PATH` binaries (`llama-server`, `whisper-cli`, `piper`, `sd-server`, `blender`) with safe loopback downloads. |
+| `model_hub.ts` | Commercial-safe Apache-2.0 / MIT catalog (`MODEL_CATALOG`), custom local `.gguf` importer with GGUF magic header check (`isGgufMagicValid`), and `noxxin-core` IDs. |
+| `sovereign_engine.ts` | Manages local `llama-server` subprocess lifecycle on `127.0.0.1`, first-run onboarding state (`getOnboardingState`, `setupRecommended`), and auto-resume (`lastActiveModelId`). |
+| `sovereign_embeddings.ts` | Local embedding client (`noxxin-embeddings`) wired into `sqlite_memory_engine.ts` hybrid BM25 + cosine vector RRF ranking. |
+| `noxxin_identity.ts` | Single non-duplicating `NOXXIN-Core` system identity injection across `CoreRouter`. |
+| `sovereign_cloud_adapter.ts` | Self-hosted OpenAI-compatible GPU adapter (`noxxin-cloud`) configured via `NOX_SOVEREIGN_CLOUD_URL` / `KEY` / `MODEL`; strictly blocked in `local` privacy mode. |
+
+### 19.3 Sovereign Studio Adapters & Labs Model Factory
+- **Studio (`src/modules/studio_pipeline/`):** `loopback_validator.ts` enforces loopback-only local workers (`sd-server`, `whisper-cli`, `piper`, `blender`) via `validateLoopbackWorkerUrl` / `assertLoopbackWorkerUrl`; `/api/v1/studio/adapters` exposes explicit mode (`offline_native` | `sovereign_local` | `cloud_api` | `not_running`).
+- **Model Factory (`src/modules/labs_evolution/dataset_exporter.ts`):** `POST /api/v1/labs/dataset/export` enforces explicit opt-in (`consentConfirmed: true` or `400 CONSENT_REQUIRED`), scrubs Bearer/`sk-`/`AIza`/PEM/emails deterministically, and emits ChatML `.jsonl` compatible with `training/train_noxxin_core.py`.
+
+### 19.4 Desktop Sovereign UX (`desktop/src/`)
+- `SovereignOnboardingModal.tsx` — Hardware fit card, catalog selector, 1-Click Setup, custom `.gguf` import, `Escape` / offline skip persistence.
+- `ModelsHardwareView.tsx` — Sovereign Native Engine, `noxxin-embeddings`, and honest `noxxin-cloud` cards alongside GPU fit table, Ollama/`llama.cpp`, and FinOps caps.
+- `StudioView.tsx` — Renders `Offline Native`, `Sovereign Local`, `Cloud API`, and `Not Running` badges with explicit inline setup hints.
+- `LabsControlView.tsx` — Model Factory consent-gated ChatML exporter with 0-record empty state and Copy/Download `.jsonl`.
+
+### 19.5 Bundled-Node Standalone `.exe` & Rust Audit Hardening
+- `scripts/stage-desktop-resources.cjs --bundle-node` stages portable Node into `desktop/src-tauri/resources/sidecar/runtime/node[.exe]`, writes `bundledNode: true` + `bundledNodeRuntime` in `sidecar-manifest.json`, and keeps all secret/DB/`.gguf`/`node_modules` exclusions enforced.
+- `desktop/src-tauri/src/sidecar.rs` resolves `NOX_NODE_BIN` -> `resource_dir()/sidecar/runtime/node[.exe]` -> staged dev runtime -> `PATH`, sets `CREATE_NO_WINDOW` (`0x0800_0000`) under `#[cfg(windows)]`, and uses `#[serde(rename_all = "camelCase")]` matching `src/server.ts` `/readyz` and `tauriBridge.ts`.
+- `desktop/src-tauri/src/{config,hardware,diagnostics}.rs` enforce `camelCase` Serde alignment with `tauriBridge.ts`, `#[tauri::command(async)]` on `export_diagnostics` (safe blocking pool for `reqwest::blocking`), and multi-pattern Bearer/`sk-`/`AIza`/JSON redaction.
+- `.github/workflows/desktop-release.yml` runs Node `22`, `npm run desktop:stage:standalone`, `cargo check`, `cargo test`, `tauri-apps/tauri-action@v0` (`projectPath: desktop`), OS-specific `--bundles`, and tag-only `contents: write` release attachment.
+
 

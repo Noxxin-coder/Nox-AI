@@ -23,6 +23,7 @@ const mockListLabsEvals = vi.fn();
 const mockPromoteLabsFeature = vi.fn();
 const mockRollbackLabsFeature = vi.fn();
 const mockListLabsAudit = vi.fn();
+const mockExportTrainingDataset = vi.fn();
 
 const mockListPlugins = vi.fn();
 const mockRegisterPlugin = vi.fn();
@@ -42,6 +43,7 @@ vi.mock('../lib/studioLabsApi', () => ({
   promoteLabsFeature: (...a: unknown[]) => mockPromoteLabsFeature(...a),
   rollbackLabsFeature: (...a: unknown[]) => mockRollbackLabsFeature(...a),
   listLabsAudit: (...a: unknown[]) => mockListLabsAudit(...a),
+  exportTrainingDataset: (...a: unknown[]) => mockExportTrainingDataset(...a),
   listPlugins: (...a: unknown[]) => mockListPlugins(...a),
   registerPlugin: (...a: unknown[]) => mockRegisterPlugin(...a),
   setPluginEnabled: (...a: unknown[]) => mockSetPluginEnabled(...a),
@@ -159,6 +161,13 @@ beforeEach(() => {
   });
   mockSetPluginEnabled.mockResolvedValue({ plugin: { ...samplePlugin, enabled: false } });
   mockDeletePlugin.mockResolvedValue({ deleted: true });
+  mockExportTrainingDataset.mockResolvedValue({
+    format: 'chatml-jsonl',
+    recordCount: 3,
+    redactedCount: 1,
+    exportedAt: new Date().toISOString(),
+    jsonl: '{"messages":[{"role":"system","content":"You are NOXXIN-Core"},{"role":"user","content":"Hi"},{"role":"assistant","content":"Hello"}]}',
+  });
 });
 
 describe('Wave 5: StudioView, LabsControlView & 7-Hub Parity', () => {
@@ -185,6 +194,80 @@ describe('Wave 5: StudioView, LabsControlView & 7-Hub Parity', () => {
         'desktop-user',
         expect.objectContaining({ prompt: 'Build release memo', mediaType: 'document' }),
       );
+    });
+  });
+
+  it('renders honest Not Running, Offline Native, Sovereign Local, and Cloud API badges in StudioView', async () => {
+    mockListStudioAdapters.mockResolvedValue({
+      adapters: [
+        { mediaType: 'document', configured: true, mode: 'offline_native', licenseInfo: { name: 'NOXXIN Native Offline', commercialSafe: true } },
+        { mediaType: 'image', configured: true, mode: 'sovereign_local', licenseInfo: { name: 'sd-server Local', commercialSafe: true } },
+        { mediaType: 'audio', configured: false, mode: 'not_running', licenseInfo: { name: 'None', commercialSafe: true } },
+        { mediaType: 'video', configured: true, mode: 'cloud_api', licenseInfo: { name: 'External Cloud', commercialSafe: true } },
+        { mediaType: '3d', configured: false, licenseInfo: { name: 'None', commercialSafe: true } },
+      ],
+    });
+    render(<StudioView />);
+    await waitFor(() => {
+      expect(screen.getByText('Offline Native')).toBeInTheDocument();
+      expect(screen.getByText('Sovereign Local')).toBeInTheDocument();
+      expect(screen.getByText('Cloud API')).toBeInTheDocument();
+      expect(screen.getAllByText('Not Running')).toHaveLength(2);
+      expect(screen.getByText(/Setup hint: Configure local audio worker/i)).toBeInTheDocument();
+    });
+  });
+
+  it('handles 0-record Model Factory export empty state and export error banner cleanly', async () => {
+    mockExportTrainingDataset.mockResolvedValueOnce({
+      format: 'chatml-jsonl',
+      recordCount: 0,
+      redactedCount: 0,
+      exportedAt: new Date().toISOString(),
+      jsonl: '',
+    });
+    render(<LabsControlView />);
+    await waitFor(() => {
+      expect(screen.getByText(/Model Factory/i)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByLabelText(/I explicitly consent to export/i));
+    fireEvent.click(screen.getByRole('button', { name: /Export ChatML JSONL/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Exported 0 records \(0 secrets\/PII scrubbed\)/i)).toBeInTheDocument();
+      expect(screen.getByText(/No eligible conversation or eval records matched yet/i)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Download \.jsonl/i })).toBeDisabled();
+    });
+
+    mockExportTrainingDataset.mockRejectedValueOnce(new Error('CONSENT_REQUIRED'));
+    fireEvent.click(screen.getByRole('button', { name: /Export ChatML JSONL/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(/CONSENT_REQUIRED/);
+    });
+  });
+
+  it('requires explicit unchecked consent checkbox in Labs Model Factory before exporting ChatML JSONL', async () => {
+    render(<LabsControlView />);
+    await waitFor(() => {
+      expect(screen.getByText(/Model Factory/i)).toBeInTheDocument();
+    });
+
+    const exportBtn = screen.getByRole('button', { name: /Export ChatML JSONL/i });
+    expect(exportBtn).toBeDisabled();
+
+    const consentBox = screen.getByLabelText(/I explicitly consent to export/i) as HTMLInputElement;
+    expect(consentBox.checked).toBe(false);
+    fireEvent.click(consentBox);
+    expect(exportBtn).not.toBeDisabled();
+
+    fireEvent.click(exportBtn);
+    await waitFor(() => {
+      expect(mockExportTrainingDataset).toHaveBeenCalledWith(
+        'desktop-user',
+        expect.objectContaining({ consentConfirmed: true, includeConversations: true }),
+      );
+      expect(screen.getByText(/Exported 3 records \(1 secrets\/PII scrubbed\)/i)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Download \.jsonl/i })).toBeInTheDocument();
     });
   });
 

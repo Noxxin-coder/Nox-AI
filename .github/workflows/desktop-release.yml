@@ -25,6 +25,8 @@ jobs:
   verify-core:
     name: Verify Core (TypeScript)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -87,6 +89,8 @@ jobs:
   build-desktop:
     name: Build Desktop Installers (${{ matrix.os }})
     needs: verify-core
+    permissions:
+      contents: read
     if: github.event_name == 'push' || github.event.inputs.release_channel == 'stable'
     strategy:
       fail-fast: false
@@ -94,10 +98,10 @@ jobs:
         include:
           - os: windows-latest
             artifact_name: noxxin-ai-windows
-            installer_types: 'nsis msi'
+            installer_types: 'nsis,msi'
           - os: ubuntu-latest
             artifact_name: noxxin-ai-linux
-            installer_types: 'deb appimage'
+            installer_types: 'deb,appimage'
           - os: macos-latest
             artifact_name: noxxin-ai-macos
             installer_types: 'dmg'
@@ -129,8 +133,8 @@ jobs:
       - name: Build root (produces dist/)
         run: npm run build
 
-      - name: Stage desktop sidecar resources
-        run: npm run desktop:stage
+      - name: Stage standalone desktop sidecar resources (--bundle-node)
+        run: npm run desktop:stage:standalone
 
       - name: Install desktop dependencies
         run: npm --prefix desktop ci
@@ -149,15 +153,12 @@ jobs:
       - name: Build Tauri installers
         uses: tauri-apps/tauri-action@v0
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPIMAGE_EXTRACT_AND_RUN: '1'
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: 'NOXXIN AI v${{ github.ref_name }}'
-          releaseBody: |
-            See CHANGELOG.md for details.
-          args: --targets ${{ matrix.installer_types }}
+          projectPath: desktop
+          args: --bundles ${{ matrix.installer_types }}
 
       - name: Upload Windows installers
         if: matrix.os == 'windows-latest'
@@ -183,22 +184,21 @@ jobs:
           path: desktop/src-tauri/target/release/bundle/**/*.dmg
           retention-days: 30
 
-  # Optional: Create GitHub Release with artifacts (requires manual trigger or separate workflow)
-  # This job is kept separate for clarity and can be enabled when signing keys are configured.
-  # create-release:
-  #   name: Create GitHub Release
-  #   needs: build-desktop
-  #   if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-  #   runs-on: ubuntu-latest
-  #   permissions:
-  #     contents: write
-  #   steps:
-  #     - name: Download all artifacts
-  #       uses: actions/download-artifact@v4
-  #       with:
-  #         path: artifacts
-  #     - name: Create Release
-  #       uses: softprops/action-gh-release@v1
-  #       with:
-  #         files: artifacts/**/*
-  #         generate_release_notes: true
+  create-release:
+    name: Create GitHub Release
+    needs: build-desktop
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all installer artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/**/*
+          generate_release_notes: true

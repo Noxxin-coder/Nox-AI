@@ -257,7 +257,7 @@ export default function SettingsView({ settings, onSave, onClose }: SettingsView
                   background: 'var(--accent-muted)', color: 'var(--accent)',
                   fontSize: 11, fontWeight: 700, fontFamily: 'var(--font-mono)'
                 }}>
-                  v2.0.0
+                  v2.1.0
                 </span>
               </div>
             </div>

@@ -73,12 +73,15 @@ export interface StudioAdapterRunOptions {
   readonly timeoutMs?: number;
 }
 
+export type StudioAdapterMode = 'offline_native' | 'sovereign_local' | 'cloud_api' | 'not_running';
+
 export interface StudioAdapter {
   readonly mediaType: MediaType;
   readonly license: string;
   readonly estimatedCostPerUnit?: number;
   readonly licenseInfo?: AdapterLicenseInfo;
   readonly configured?: boolean;
+  readonly mode?: StudioAdapterMode;
   generate(
     job: StudioJob,
     options?: StudioAdapterRunOptions,

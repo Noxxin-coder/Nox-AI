@@ -1,18 +1,11 @@
 {
   "identifier": "default",
-  "description": "Capability grant for the NOXXIN AI desktop core. Grants only the permissions required by the Tauri 2 native host: local sidecar lifecycle, OS app-data config, keyring secrets (write-only), hardware snapshot, and loopback HTTP health checks.",
+  "description": "Capability grant for the NOXXIN AI desktop core. Grants only the core permissions required by the Tauri 2 native host window and event bridge.",
   "windows": ["main"],
   "permissions": [
-    "core:path:allow-home-dir",
-    "core:path:allow-app-data-dir",
-    "core:window:allow-all",
-    "core:tray:allow-all",
-    "core:http:allow-request",
-    "shell:allow-execute",
-    "shell:allow-sidecar-execute",
-    "fs:allow-read-file",
-    "fs:allow-write-file",
-    "fs:allow-read-dir",
-    "fs:allow-create-dir"
+    "core:default",
+    "core:window:allow-show",
+    "core:window:allow-set-focus",
+    "core:window:allow-hide"
   ]
 }

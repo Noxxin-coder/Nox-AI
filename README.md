@@ -1,9 +1,9 @@
-# NOXXIN AI
+# NOXXIN AI — Sovereign Edition (`v2.1.0`)
 
-**Your all-in-one AI desktop helper. Chat, remember your notes, research the web, write code, and build documents — right on your computer, with your data staying yours.**
+**Your private all-in-one AI desktop helper. Download, double-click, run AI locally with zero API keys — or connect your favorite cloud models whenever you choose.**
 
 [![Releases](https://img.shields.io/github/v/release/Noxxin-coder/Nox-AI?label=Latest%20Release&color=3A7CA5)](https://github.com/Noxxin-coder/Nox-AI/releases)
-[![Node](https://img.shields.io/badge/Node-22.5%2B-3A7CA5)](https://nodejs.org)
+[![Node](https://img.shields.io/badge/Node-22%2B-3A7CA5)](https://nodejs.org)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-5FA8D3)](https://github.com/Noxxin-coder/Nox-AI)
 [![License](https://img.shields.io/badge/License-MIT-F0F2F4)](https://github.com/Noxxin-coder/Nox-AI/blob/main/LICENSE)
 
@@ -11,230 +11,176 @@
 
 ## Choose the Easiest Way to Start
 
-| Way | What You Get | Best For |
-|-----|--------------|----------|
-| **1. Windows App Installer** | Double-click to install, open from Start Menu | Windows users who want the simplest path |
-| **2. Try Online** | Nothing to install, opens in browser | Quick test, any device with internet |
-| **3. Run Locally (4 Steps)** | Full control, works offline, all platforms | Mac, Linux, or Windows power users |
+| Way | What You Need | Best For |
+|---|---|---|
+| **1. Windows App Installer (`.exe`)** | **Nothing pre-installed** (bundles Node runtime + 1-Click Local AI Setup) | Most Windows users — easiest start |
+| **2. Try Online** | Just a web browser | Instant preview without installing anything |
+| **3. Run Locally from Source** | Node.js 22+ | Mac, Linux, developers, and self-hosters |
 
 ---
 
-## Way 1 — Windows App Installer (Easiest, Just Click!)
+## Way 1 — Download `.exe` & Chat with Zero API Keys (Recommended)
 
 1. Go to the **Releases** page: [https://github.com/Noxxin-coder/Nox-AI/releases](https://github.com/Noxxin-coder/Nox-AI/releases)
-2. Download the latest `NOXXIN AI_2.0.0_x64-setup.exe` (or `.msi`)
-3. Double-click the file → click **Next** → click **Install**
+2. Download `NOXXIN AI_2.1.0_x64-setup.exe` (or `.msi`)
+3. Double-click the installer → click **Next** → click **Install** (no Node.js installation needed!)
 4. Open **NOXXIN AI** from your Start Menu
+5. In the **1-Click Sovereign Setup Wizard**, click **Download & Start (1-Click Setup)** (or import any local `.gguf` model) — **no account and zero API keys required**
 
-> **Note:** If Windows shows a blue *"Windows protected your PC"* popup, click **More info → Run anyway**. (This happens on early preview builds without a code-signing certificate.)
+> **SmartScreen popup on Windows?** Unsigned community builds can show *"Windows protected your PC"*. Click **More info → Run anyway** (or build locally from source below).
 
-> **No release uploaded yet?** No problem — use **Way 2** or **Way 3** below.
+> **Prefer to skip model download for now?** Click **Use Offline Tools Only** inside the wizard to immediately use Document Studio, SQLite Memory, CSV/JSON Data Analyzer, and Skill Evals.
 
 ---
 
-## Way 2 — Try Online Right Now (Nothing to Install)
+## Way 2 — Try Online (Nothing to Install)
 
 - **Landing page:** [https://noxxin-ai.vercel.app](https://noxxin-ai.vercel.app)
-- **Workspace (start here):** [https://noxxin-ai.vercel.app/app](https://noxxin-ai.vercel.app/app)
+- **Workspace:** [https://noxxin-ai.vercel.app/app](https://noxxin-ai.vercel.app/app)
 
-> **Heads up:** The online version stores data in your browser only. Refreshing the page clears your chat history. Offline Document Studio and Labs Dry-Run work right away.
+> **Note:** The online web app runs in browser/serverless mode without local filesystem storage. For full private SQLite memory, `.gguf` local inference, and OS Keyring secrets, use the Desktop app or Way 3 below.
 
 ---
 
-## Way 3 — Run on Your Computer in 4 Copy-Paste Steps (Windows / Mac / Linux)
+## Way 3 — Run Locally from Source (Windows / macOS / Linux)
 
-### Step 1 — Install Node.js 22 or Newer
+### Step 1 — Install Node.js 22+
 
-Go to [https://nodejs.org](https://nodejs.org) and download the **LTS** version.
+Download Node.js LTS (`v22+`) from [https://nodejs.org](https://nodejs.org) and verify:
 
-**Check it worked:**
 ```bash
 node -v
 ```
-**What you should see:** `v22.5.0` or higher (e.g., `v22.14.0`)
-
----
 
 ### Step 2 — Download NOXXIN AI
 
-**Option A — With Git (if you have it):**
 ```bash
 git clone https://github.com/Noxxin-coder/Nox-AI.git
 cd Nox-AI
 ```
 
-**Option B — Without Git (download ZIP):**
-1. Open [https://github.com/Noxxin-coder/Nox-AI](https://github.com/Noxxin-coder/Nox-AI) in your browser
-2. Click the green **Code** button → **Download ZIP**
-3. Unzip the folder
-4. Open a terminal/command prompt in that folder:
-```bash
-cd Nox-AI
-```
+*(No Git? Open [https://github.com/Noxxin-coder/Nox-AI](https://github.com/Noxxin-coder/Nox-AI) → click **Code → Download ZIP**, unzip, and `cd Nox-AI`.)*
 
----
-
-### Step 3 — Build It
+### Step 3 — Install, Build & Start
 
 ```bash
 npm install
 npm run build
-```
-**What you should see:** The command finishes without errors. You'll see a `dist/` folder created.
-
----
-
-### Step 4 — Turn It On
-
-```bash
 npm run start
 ```
-**What you should see:**
-```
-NOXXIN AI backend started on http://127.0.0.1:4317
-```
-Open your browser and go to **[http://127.0.0.1:4317](http://127.0.0.1:4317)** — you'll see the NOXXIN AI workspace!
+
+Open **[http://127.0.0.1:4317](http://127.0.0.1:4317)** in your browser!
 
 ---
 
-## Give NOXXIN a Brain (60 Seconds — Pick Free Offline OR Cloud)
+## Choose Your AI Brain Anytime
 
-NOXXIN AI needs an AI model to think. Choose **one**:
+Inside NOXXIN Desktop (`Ctrl+1` → **Models & Hardware**, or **Settings** `Ctrl+,`), you can switch seamlessly between:
 
-### Option A — 100% Free & Private on Your PC (Ollama)
-
-1. Install Ollama from [https://ollama.com](https://ollama.com)
-2. Open a terminal and run:
-   ```bash
-   ollama pull llama3.2
-   ```
-3. Open NOXXIN AI → press `Ctrl+,` (Settings) → switch to **Local Mode**
-
-**That's it! Works even with Wi-Fi turned off.**
-
----
-
-### Option B — Use a Cloud AI (Gemini, Claude, or OpenAI)
-
-1. Get an API key:
-   - **Gemini (Google):** [aistudio.google.com](https://aistudio.google.com) → Get API Key
-   - **Claude (Anthropic):** [console.anthropic.com](https://console.anthropic.com) → API Keys
-   - **OpenAI:** [platform.openai.com](https://platform.openai.com) → API Keys
-2. Open NOXXIN AI → press `Ctrl+,` (Settings) → **Provider API Keys** section
-3. Paste your key next to the matching provider → click **Save**
-
-> **Your key is saved safely in Windows Credential Manager (or macOS Keychain / Linux Secret Service). It never leaves your computer.**
-
----
-
-### No Key Yet? Try These Free Offline Features Right Away
-
-- **Document Studio** (`Ctrl+4`) — Generate HTML, Markdown, and code files
-- **Local Memory & Authorized Folders** (`Ctrl+6`) — Search your own notes and folders
-- **CSV/JSON Data Analyzer** (`Ctrl+5` → Data Studio) — Analyze spreadsheets locally
-- **Labs Dry-Run Skill Evals** (`Ctrl+7`) — Test AI skills without any API key
+- **Sovereign Local Engine (`noxxin-native`):** Built-in `llama-server` on `127.0.0.1` running Apache-2.0 / MIT GGUF models or your own `.gguf` file, paired with local `noxxin-embeddings`. Works 100% offline.
+- **Ollama / `llama.cpp` Runtimes:** Auto-detects existing models on `127.0.0.1:11434` / `:8080` with VRAM unload and tok/s + TTFT benchmarking.
+- **Self-Hosted GPU Cluster (`noxxin-cloud`):** Connect your own vLLM/SGLang GPU server (see [training/README.md](training/README.md); blocked automatically in **Local Only** mode).
+- **Cloud APIs (Optional):** Store Gemini, Anthropic Claude, OpenAI-compatible, Brave, or Tavily keys safely in your OS Keyring (`Windows Credential Manager` / `macOS Keychain` / `Linux Secret Service`).
 
 ---
 
 ## Meet the 7 Rooms (Hubs) Inside NOXXIN AI
 
-Press `Ctrl+1` through `Ctrl+7` to jump instantly:
-
-| Hub | Shortcut | What It Does |
-|-----|----------|--------------|
-| **Command** | `Ctrl+1` | Home base — see system health, chat with AI, draw on a live canvas |
-| **Workspaces** | `Ctrl+2` | Organize projects, run multi-step AI workflows (PRIME orchestrator) |
-| **Research** | `Ctrl+3` | Deep web research with citations, contradictions, and MCP tools |
-| **Studio** | `Ctrl+4` | Generate documents, images, audio, video, and 3D models |
-| **Developer** | `Ctrl+5` | Browse files, run safe commands, analyze CSV/JSON data |
-| **Memory** | `Ctrl+6` | Search your notes, folders, and knowledge graph |
-| **Labs & Control** | `Ctrl+7` | Propose new features, run skill tests, manage plugins |
+| Hub | Shortcut | What You Can Do |
+|---|---|---|
+| **Command** | `Ctrl+1` | System Overview, Branching Streaming Chat + Live Canvas, Models, Hardware & FinOps |
+| **Workspaces** | `Ctrl+2` | Multi-project privacy containers and NOXXIN PRIME 12-mode DAG orchestrator |
+| **Research** | `Ctrl+3` | Multi-query Deep Research with contradiction checks and allowlisted MCP tools |
+| **Studio** | `Ctrl+4` | Local Documents (Markdown / sandboxed HTML / text) + local/cloud Image, Audio, Video & 3D adapters |
+| **Developer** | `Ctrl+5` | Workspace file editor, CONTROL Tier 0–3 ledger with rollback, safe command runner, CSV/JSON Data Studio |
+| **Memory** | `Ctrl+6` | SQLite FTS5 + vector hybrid semantic memory, authorized folders, knowledge graph, backup/restore |
+| **Labs & Control** | `Ctrl+7` | Feature pipeline, dry-run/live Skill Evals, **Model Factory (ChatML JSONL export)**, declarative Plugins |
 
 ---
 
-## Super Handy Shortcuts (Cheat Sheet)
+## Keyboard Shortcuts
 
-| Keys | Action |
-|------|--------|
-| `Ctrl+K` | Quick search / do anything (Command Palette) |
-| `Ctrl+1`–`Ctrl+7` | Jump to any hub |
-| `Ctrl+B` | Hide/show sidebar |
-| `Ctrl+\` | Open/close side inspector |
-| `Ctrl+,` | Open Settings |
+| Shortcut | Action |
+|---|---|
+| `Ctrl+K` | Open global Command Palette (search any hub or action) |
+| `Ctrl+1`–`Ctrl+7` | Jump directly between the 7 hubs |
+| `Ctrl+B` | Toggle Context Sidebar |
+| `Ctrl+\` | Toggle Live Inspector Split Pane |
+| `Ctrl+,` | Open Settings (Theme, Operating Mode, OS Keyring API Keys, Diagnostics) |
+| `Escape` | Close dialogs / Command Palette |
 
 ---
 
-## Stuck? Quick Fixes ("Oops, Something Didn't Work!")
+## Stuck? Quick Fixes
 
 | Problem | Fix |
-|---------|-----|
-| **"It says Node is too old" or "SQLite failed"** | Install Node.js 22.5+ LTS from [nodejs.org](https://nodejs.org) |
-| **"Chat says no AI provider is configured"** | Install Ollama (`ollama pull llama3.2`) **or** paste an API key in Settings (`Ctrl+,`) |
-| **"Windows SmartScreen popped up"** | Click **More info → Run anyway** (early unsigned release) |
-| **"How do I keep my private files safe?"** | NOXXIN only reads folders you explicitly add in **Memory** (`Ctrl+6`). It blocks `.env`/keys automatically. **Local Mode** never sends your chats to the internet. |
-| **"Where do I ask for help or report a bug?"** | [Open an issue](https://github.com/Noxxin-coder/Nox-AI/issues) — we're friendly! |
+|---|---|
+| **Chat says no local model / provider configured** | Open **1-Click Sovereign Setup Wizard** (`Command` hub or `Ctrl+K`), import a `.gguf`, pull an Ollama model, or add an API key in **Settings (`Ctrl+,`)** |
+| **Action blocked in Local Mode** | In **Local Only** privacy mode, external cloud AI, web research, and non-loopback workers are blocked on purpose. Switch to **Hybrid** in Settings or Command Palette (`Ctrl+K`) when you want external access |
+| **Need to export a log safely without leaking keys** | Open **Settings (`Ctrl+,`) → Updates & Diagnostics → Export Redacted Diagnostics** |
+| **Found a bug or need help** | Open an issue at [https://github.com/Noxxin-coder/Nox-AI/issues](https://github.com/Noxxin-coder/Nox-AI/issues) |
 
 ---
 
-## For Developers & Power Users (Collapsed Sections)
+## For Developers & Power Users
 
 <details>
-<summary><strong>Build the Native Windows Desktop App Locally (Tauri 2 + Rust)</strong></summary>
+<summary><strong>Build the Standalone Desktop Installer Locally (Tauri 2 + Bundled Node)</strong></summary>
 
 **Prerequisites (Windows):**
-- Visual Studio 2022 Build Tools with **C++ Desktop Development** workload (provides `link.exe`)
-- Rust stable: `rustup default stable`
-- Node.js 22+ and npm
+- Visual Studio 2022 Build Tools (**Desktop development with C++** workload — provides MSVC `link.exe`)
+- Rust stable (`rustup default stable-msvc`) + Node.js 22+ + WebView2
 
 **Commands (from repository root):**
+
 ```powershell
-# Development (hot reload)
+# Development desktop window (hot reload)
 npm run tauri:dev
 
-# Build installers (NSIS .exe + MSI)
+# Stage TypeScript sidecar + 10 skills + portable Node runtime (no Rust build)
+npm run desktop:stage:standalone
+
+# Full standalone Windows installer build (.exe + .msi)
 npm run desktop:build
 ```
-
-**Output:** `desktop/src-tauri/target/release/bundle/nsis/NOXXIN AI_2.0.0_x64-setup.exe` and `.../msi/NOXXIN AI_2.0.0_x64.msi`
 
 </details>
 
 <details>
-<summary><strong>Run Tests, Docker, Vercel & Architecture Docs</strong></summary>
+<summary><strong>Verification Suites, Docker, Vercel & Technical Guides</strong></summary>
 
-**Root (TypeScript Core):**
+**Root Core (`nox-ai@2.1.0`):**
+
 ```bash
-npm run typecheck   # TypeScript strict check
-npm run build       # Compile to dist/
-npm test -- --run   # 48 test files, 491+ tests
+npm run typecheck
+npm run build
+npm test -- --run   # 52 test files, 579+ tests
 ```
 
-**Desktop (React + Tauri):**
+**Desktop App (`noxxin-desktop@2.1.0`):**
+
 ```bash
 cd desktop
 npm run typecheck
-npm run test -- --run   # 9 test files, 91+ tests
+npm run test -- --run   # 10 test files, 111+ tests
 npm run build
 ```
 
 **Docker:**
+
 ```bash
 docker build -t noxxin-ai .
-docker run -p 4317:4317 -e NOX_DATA_DIR=/app/data noxxin-ai
+docker run -p 4317:4317 -e NOX_DATA_DIR=/app/data nox-ai
 ```
 
-**Architecture & Release Docs:**
-- [docs/DESKTOP_ARCHITECTURE.md](docs/DESKTOP_ARCHITECTURE.md) — Full desktop architecture
-- [docs/RELEASE_GUIDE.md](docs/RELEASE_GUIDE.md) — Signing, CI, VM QA checklist
-- [CHANGELOG.md](CHANGELOG.md) — All release notes
+**Documentation & Guides:**
+- [docs/SOVEREIGN_AI_GUIDE.md](docs/SOVEREIGN_AI_GUIDE.md) — Zero-API Sovereign Engine, Model Hub, Embeddings & `noxxin-cloud`
+- [training/README.md](training/README.md) — Fine-tuning `NOXXIN-Core` (QLoRA/GRPO -> GGUF), `NOXXIN-Zero`, and vLLM setup
+- [docs/DESKTOP_ARCHITECTURE.md](docs/DESKTOP_ARCHITECTURE.md) — Full Tauri 2 + Rust + Sidecar architecture (Phases M0–M16)
+- [docs/RELEASE_GUIDE.md](docs/RELEASE_GUIDE.md) — Multi-OS builds, signing, GitHub Releases & VM QA checklist
+- [CHANGELOG.md](CHANGELOG.md) — Release history
 
 </details>
-
----
-
-## Safety Reminder
-
-> **Never commit or share your API keys, `.env` files, or `data/` folder.** NOXXIN AI stores keys in your OS keyring — not in the code.
 
 ---
 
@@ -242,6 +188,5 @@ docker run -p 4317:4317 -e NOX_DATA_DIR=/app/data noxxin-ai
 
 - **GitHub Repository:** [https://github.com/Noxxin-coder/Nox-AI](https://github.com/Noxxin-coder/Nox-AI)
 - **Releases (Installers):** [https://github.com/Noxxin-coder/Nox-AI/releases](https://github.com/Noxxin-coder/Nox-AI/releases)
-- **Online Demo:** [https://noxxin-ai.vercel.app/app](https://noxxin-ai.vercel.app/app)
-- **Issues & Help:** [https://github.com/Noxxin-coder/Nox-AI/issues](https://github.com/Noxxin-coder/Nox-AI/issues)
-- **Security:** security@noxxin.ai
+- **Online Workspace:** [https://noxxin-ai.vercel.app/app](https://noxxin-ai.vercel.app/app)
+- **Issues & Support:** [https://github.com/Noxxin-coder/Nox-AI/issues](https://github.com/Noxxin-coder/Nox-AI/issues)

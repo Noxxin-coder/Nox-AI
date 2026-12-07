@@ -2,7 +2,7 @@
   "name": "nox-ai",
   "displayName": "Nox AI",
   "description": "Local-first AI chat application with a shared CLI and VS Code workspace integration",
-  "version": "1.1.0",
+  "version": "2.1.0",
   "publisher": "noxxin-coder",
   "license": "MIT",
   "repository": {
@@ -54,7 +54,8 @@
     "clean": "rimraf dist coverage",
     "desktop:dev": "cd desktop && npm run dev",
     "desktop:stage": "npm run build && node scripts/stage-desktop-resources.cjs",
-    "desktop:build": "npm run desktop:stage && npm --prefix desktop run build && npm --prefix desktop run tauri:build",
+    "desktop:stage:standalone": "npm run build && node scripts/stage-desktop-resources.cjs --bundle-node",
+    "desktop:build": "npm run desktop:stage:standalone && npm --prefix desktop run build && npm --prefix desktop run tauri:build",
     "desktop:test": "cd desktop && npm run test",
     "desktop:typecheck": "cd desktop && npm run typecheck",
     "tauri:dev": "cd desktop && npm run tauri dev",

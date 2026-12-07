@@ -1,6 +1,7 @@
-use sysinfo::{System, SystemExt, CpuExt};
+use sysinfo::System;
 
 #[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SystemSnapshot {
     pub cpu_cores: usize,
     pub cpu_usage_percent: f32,
@@ -21,7 +22,7 @@ pub fn get_system_snapshot() -> Result<SystemSnapshot, String> {
     sys.refresh_cpu_all();
 
     let cpu_cores = sys.cpus().len().max(1);
-    let cpu_usage = sys.global_cpu_info().cpu_usage();
+    let cpu_usage = sys.global_cpu_usage();
     let total_ram = sys.total_memory() / 1_048_576;
     let used_ram = sys.used_memory() / 1_048_576;
 

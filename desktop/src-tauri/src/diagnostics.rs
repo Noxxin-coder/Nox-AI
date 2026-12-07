@@ -1,7 +1,7 @@
 use crate::config::{app_data_dir, ConfigStore, DesktopSettings};
 use crate::logging::log;
 use crate::sidecar::{get_sidecar_status, SidecarState};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -9,6 +9,7 @@ use tauri::{AppHandle, State};
 
 /// Redacted diagnostics payload returned to the caller.
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DiagnosticsExport {
     pub file_path: String,
     pub size_bytes: u64,
@@ -42,17 +43,16 @@ struct SidecarStatus {
     last_error: Option<String>,
 }
 
-/// Secret patterns to redact from log output.
-const REDACT_PATTERNS: &[&str] = &[
-    "Bearer ",
-    "sk-",
-    "AIza",
+/// Secret key names to redact from key=value / JSON diagnostics output.
+const REDACT_KEYS: &[&str] = &[
     "NOX_API_TOKENS",
     "NOX_ADMIN_TOKENS",
     "NOX_GEMINI_API_KEY",
     "NOX_ANTHROPIC_API_KEY",
     "NOX_PROVIDER_API_KEY",
     "NOX_PROVIDER_BASE_URL",
+    "NOX_SOVEREIGN_CLOUD_KEY",
+    "NOX_SOVEREIGN_CLOUD_URL",
     "BRAVE_SEARCH_API_KEY",
     "TAVILY_API_KEY",
     "sessionToken",
@@ -60,58 +60,69 @@ const REDACT_PATTERNS: &[&str] = &[
     "authorization",
 ];
 
+fn replace_with_count(out: &mut String, re: &regex::Regex, replacement: &str) -> usize {
+    let matches = re.find_iter(out).count();
+    if matches > 0 {
+        *out = re.replace_all(out, replacement).into_owned();
+    }
+    matches
+}
+
 /// Redact sensitive values from a string.
 /// Returns (redacted_string, count_of_redactions).
 fn redact_secrets(input: &str) -> (String, usize) {
     let mut out = input.to_string();
     let mut count = 0;
 
-    // Redact Bearer tokens
-    if let Some(idx) = out.find("Bearer ") {
-        let start = idx + "Bearer ".len();
-        let end = out[start..]
-            .char_indices()
-            .find(|(_, c)| matches!(c, ' ' | '\n' | '\r' | ',' | '}' | '"'))
-            .map(|(i, _)| start + i)
-            .unwrap_or(out.len());
-        if end > start {
-            out.replace_range(start..end, "[REDACTED]");
-            count += 1;
+    // 1. Redact all Bearer tokens
+    if let Ok(bearer_re) = regex::Regex::new(r"Bearer\s+[^\s,\x22\}\r\n]+") {
+        let m = bearer_re
+            .find_iter(&out)
+            .filter(|mat| !mat.as_str().ends_with("[REDACTED]"))
+            .count();
+        if m > 0 {
+            out = bearer_re.replace_all(&out, "Bearer [REDACTED]").into_owned();
+            count += m;
         }
     }
 
-    // Redact key=value patterns
-    for key in REDACT_PATTERNS {
-        let key_eq = format!("{}=", key);
-        let key_colon = format!("{}: ", key);
-        let key_json = format!("\"{}\"", key);
+    // 2. Redact bare OpenAI/Anthropic sk- keys & Google AIza keys
+    if let Ok(sk_re) = regex::Regex::new(r"\bsk-[A-Za-z0-9_-]{20,}\b") {
+        count += replace_with_count(&mut out, &sk_re, "[REDACTED]");
+    }
+    if let Ok(aiza_re) = regex::Regex::new(r"\bAIza[A-Za-z0-9_-]{20,}\b") {
+        count += replace_with_count(&mut out, &aiza_re, "[REDACTED]");
+    }
 
-        for pattern in [key_eq, key_colon, key_json] {
-            let mut search_start = 0;
-            while let Some(idx) = out[search_start..].find(&pattern) {
-                let abs_idx = search_start + idx;
-                let value_start = abs_idx + pattern.len();
-                let value_end = out[value_start..]
-                    .char_indices()
-                    .find(|(_, c)| matches!(c, ' ' | '\n' | '\r' | ',' | '}' | '"' | '&'))
-                    .map(|(i, _)| value_start + i)
-                    .unwrap_or(out.len());
-                if value_end > value_start {
-                    out.replace_range(value_start..value_end, "[REDACTED]");
-                    count += 1;
-                    search_start = value_start + "[REDACTED]".len();
-                } else {
-                    search_start = value_end;
-                }
+    // 3. Redact key=value, key: value, and "key": "value" patterns
+    for key in REDACT_KEYS {
+        let escaped = regex::escape(key);
+        if let Ok(kv_re) = regex::Regex::new(&format!(r"(\b{escaped}=|\b{escaped}:\s*)[^\s,\x22\}}\r\n&]+")) {
+            let m = kv_re
+                .find_iter(&out)
+                .filter(|mat| !mat.as_str().ends_with("[REDACTED]"))
+                .count();
+            if m > 0 {
+                out = kv_re.replace_all(&out, "${1}[REDACTED]").into_owned();
+                count += m;
+            }
+        }
+        if let Ok(json_re) = regex::Regex::new(&format!(r#"(\x22{escaped}\x22\s*:\s*\x22)[^\x22\r\n]*(\x22)"#)) {
+            let m = json_re
+                .captures_iter(&out)
+                .filter(|c| c.get(0).map(|x| !x.as_str().contains("[REDACTED]")).unwrap_or(false))
+                .count();
+            if m > 0 {
+                out = json_re.replace_all(&out, "${1}[REDACTED]${2}").into_owned();
+                count += m;
             }
         }
     }
 
-    // Redact 32+ hex character strings (likely tokens)
-    let hex_regex = regex::Regex::new(r"\b[0-9a-fA-F]{32,}\b").unwrap();
-    out = hex_regex.replace_all(&out, "[REDACTED]").to_string();
-    // Count hex redactions approximately
-    count += hex_regex.find_iter(input).count();
+    // 4. Redact remaining 32+ hex character strings (likely tokens)
+    if let Ok(hex_re) = regex::Regex::new(r"\b[0-9a-fA-F]{32,}\b") {
+        count += replace_with_count(&mut out, &hex_re, "[REDACTED]");
+    }
 
     (out, count)
 }
@@ -131,8 +142,9 @@ fn read_last_lines(path: &Path, max_lines: usize) -> Vec<String> {
 }
 
 /// Tauri command: export_diagnostics — collect and redact diagnostics, write to file.
-#[tauri::command]
-pub async fn export_diagnostics(
+/// Marked `async` (runs on Tokio's blocking pool) because `get_sidecar_status` uses `reqwest::blocking`.
+#[tauri::command(async)]
+pub fn export_diagnostics(
     app: AppHandle,
     state: State<'_, SidecarState>,
 ) -> Result<DiagnosticsExport, String> {
@@ -166,7 +178,7 @@ pub async fn export_diagnostics(
     // Get settings for release channel
     let store = ConfigStore::new(&data_dir);
     let settings = store.load().unwrap_or_else(|_| DesktopSettings::default());
-    let release_channel = settings.release_channel.unwrap_or_else(|| "stable".into());
+    let release_channel = settings.release_channel;
 
     // Build diagnostics data
     let data = DiagnosticsData {

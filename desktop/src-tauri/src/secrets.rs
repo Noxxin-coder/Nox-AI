@@ -1,5 +1,5 @@
 use crate::logging::log;
-use keyring::Keyring;
+use keyring::Entry;
 use std::collections::HashMap;
 use thiserror::Error;
 
@@ -35,25 +35,24 @@ fn validate_key(key: &str) -> Result<(), SecretsError> {
     }
 }
 
-fn keyring_backend() -> Result<Keyring, SecretsError> {
-    Keyring::new(SERVICE, "nox-ai-desktop")
-        .map_err(|e| SecretsError::Unavailable(e.to_string()))
+fn entry_for(key: &str) -> Result<Entry, SecretsError> {
+    Entry::new(SERVICE, key).map_err(|e| SecretsError::Unavailable(e.to_string()))
 }
 
 /// Store a secret in the OS keyring. Write-only — no read-back to the WebView.
 pub fn set_secret(key: &str, value: &str) -> Result<(), SecretsError> {
     validate_key(key)?;
-    let backend = keyring_backend()?;
-    backend
-        .set_password(key, value)
+    let entry = entry_for(key)?;
+    entry
+        .set_password(value)
         .map_err(|e| SecretsError::Operation(e.to_string()))
 }
 
 /// Returns `true` if a secret exists for `key` (boolean only — never the value).
 pub fn has_secret(key: &str) -> Result<bool, SecretsError> {
     validate_key(key)?;
-    let backend = keyring_backend()?;
-    match backend.get_password(key) {
+    let entry = entry_for(key)?;
+    match entry.get_password() {
         Ok(_) => Ok(true),
         Err(keyring::Error::NoEntry) => Ok(false),
         Err(e) => Err(SecretsError::Operation(e.to_string())),
@@ -63,10 +62,9 @@ pub fn has_secret(key: &str) -> Result<bool, SecretsError> {
 /// Remove a secret from the OS keyring.
 pub fn delete_secret(key: &str) -> Result<(), SecretsError> {
     validate_key(key)?;
-    let backend = keyring_backend()?;
-    match backend.delete_password(key) {
-        Ok(()) => Ok(()),
-        Err(keyring::Error::NoEntry) => Ok(()), // idempotent
+    let entry = entry_for(key)?;
+    match entry.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()), // idempotent
         Err(e) => Err(SecretsError::Operation(e.to_string())),
     }
 }
@@ -83,15 +81,15 @@ pub fn delete_secret(key: &str) -> Result<(), SecretsError> {
 /// (never panics or blocks boot).
 pub fn read_allowlisted_env_pairs() -> HashMap<String, String> {
     let mut env = HashMap::new();
-    let backend = match Keyring::new(SERVICE, "nox-ai-desktop") {
-        Ok(b) => b,
-        Err(e) => {
-            log("warn", &format!("OS keyring unavailable, skipping secret injection: {e}"));
-            return env;
-        }
-    };
     for key in ALLOWLIST {
-        match backend.get_password(key) {
+        let entry = match Entry::new(SERVICE, key) {
+            Ok(e) => e,
+            Err(e) => {
+                log("warn", &format!("OS keyring unavailable, skipping secret injection: {e}"));
+                return env;
+            }
+        };
+        match entry.get_password() {
             Ok(value) => {
                 env.insert(key.to_string(), value);
             }

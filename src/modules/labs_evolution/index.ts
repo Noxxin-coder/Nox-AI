@@ -46,3 +46,15 @@ export {
   type EvalRunStore,
   type PersistentEvalRunStoreOptions,
 } from './eval_store.js';
+
+export {
+  DatasetConsentError,
+  scrubTrainingText,
+  TrainingDatasetExporter,
+  type ScrubResult,
+  type ChatMlMessage,
+  type ChatMlRecord,
+  type ExportChatMlOptions,
+  type ExportChatMlResult,
+  type TrainingDatasetExporterOptions,
+} from './dataset_exporter.js';

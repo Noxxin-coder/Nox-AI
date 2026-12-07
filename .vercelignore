@@ -1,2 +1,6 @@
 desktop/
 desktop/src-tauri/resources/
+training/
+*.gguf
+*.part
+.nox-data/

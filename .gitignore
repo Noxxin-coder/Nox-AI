@@ -165,9 +165,18 @@ desktop/src-tauri/resources/
 # Generated Vercel static output (produced by npm run build)
 public/
 
+# Local model weights, SQLite databases, and private key files (never commit)
+*.gguf
+*.part
+*.db
+*.db-wal
+*.db-shm
+*.key
+*.pem
+
+# Temporary test staging directories
+tmp/
+
 # Vercel CLI link state (never commit)
 .vercel
 .vercel/
-
-.vercel
-.env*

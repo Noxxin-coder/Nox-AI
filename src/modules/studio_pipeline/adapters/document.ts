@@ -114,6 +114,7 @@ export class DocumentStudioAdapter implements StudioAdapter {
   readonly license = 'MIT';
   readonly estimatedCostPerUnit = 0.005;
   readonly configured = true;
+  readonly mode = 'offline_native' as const;
   readonly licenseInfo: AdapterLicenseInfo = {
     licenseId: 'MIT',
     commercialAllowed: true,

@@ -1,6 +1,14 @@
 import { resolve } from 'node:path';
 import { existsSync } from 'node:fs';
-import { CoreRouter, NoxAiOpenAiAdapter, GeminiProviderAdapter, AnthropicProviderAdapter, type ProviderRegistration } from './core_router/index.js';
+import {
+  CoreRouter,
+  NoxAiOpenAiAdapter,
+  GeminiProviderAdapter,
+  AnthropicProviderAdapter,
+  SovereignCloudAdapter,
+  type SovereignCloudStatus,
+  type ProviderRegistration,
+} from './core_router/index.js';
 import { FileSystemSkillLoader, SkillRegistry, type LoadedSkill } from './skill_registry/index.js';
 import { ToolGateway, createWebTools, McpClientManager, type WebToolsOptions } from './tool_gateway/index.js';
 import { DeepResearchEngine } from './web_research/index.js';
@@ -24,6 +32,11 @@ import {
   ModelRecommender,
   LocalRuntimeManager,
   FinOpsLedger,
+  BinaryManager,
+  ModelHubManager,
+  SovereignEngineManager,
+  NoxxinNativeAdapter,
+  SovereignEmbeddingsManager,
   estimateCostUsd,
   isLocalProvider,
   type HardwareProfile,
@@ -44,8 +57,15 @@ import {
   resolveCorsConfig,
   type QuotaManager,
 } from './security_guard/index.js';
-import { InMemoryEvolutionRegistry, EvolutionManager, PersistentEvolutionRegistry } from './labs_evolution/index.js';
-import { InMemoryEvalRunStore, PersistentEvalRunStore, SkillEvalRunner } from './labs_evolution/index.js';
+import {
+  InMemoryEvolutionRegistry,
+  EvolutionManager,
+  PersistentEvolutionRegistry,
+  InMemoryEvalRunStore,
+  PersistentEvalRunStore,
+  SkillEvalRunner,
+  TrainingDatasetExporter,
+} from './labs_evolution/index.js';
 import type { EvolutionRegistry, EvalRunStore } from './labs_evolution/index.js';
 import {
   StudioWorkerRunner,
@@ -58,6 +78,7 @@ import {
   type StudioAdapter,
   type MediaType,
   type AdapterLicenseInfo,
+  type StudioAdapterMode,
 } from './studio_pipeline/index.js';
 
 export interface NoxPlatformOptions {
@@ -80,6 +101,7 @@ export interface NoxPlatformOptions {
 export interface PlatformStudioAdapterStatus {
   readonly mediaType: MediaType;
   readonly configured: boolean;
+  readonly mode?: StudioAdapterMode;
   readonly licenseInfo?: AdapterLicenseInfo;
 }
 
@@ -91,6 +113,9 @@ export interface PlatformStatus {
   readonly authMode: 'local' | 'token';
   readonly persistenceEnabled: boolean;
   readonly embeddingConfigured: boolean;
+  readonly sovereignEmbeddingsConfigured: boolean;
+  readonly sovereignEngine: { running: boolean; modelId: string | null; binaryAvailable: boolean };
+  readonly sovereignCloud: SovereignCloudStatus;
   readonly knowledgeRagReady: boolean;
   readonly studioReady: boolean;
   readonly studioAdapters: PlatformStudioAdapterStatus[];
@@ -209,6 +234,12 @@ export interface NoxPlatform {
   readonly hardwareProfiler: HardwareProfiler;
   readonly modelRecommender: ModelRecommender;
   readonly localRuntimeManager: LocalRuntimeManager;
+  readonly binaryManager: BinaryManager;
+  readonly modelHub: ModelHubManager;
+  readonly sovereignEngine: SovereignEngineManager;
+  readonly sovereignEmbeddings: SovereignEmbeddingsManager;
+  readonly sovereignCloud: SovereignCloudAdapter;
+  readonly datasetExporter: TrainingDatasetExporter;
   readonly finopsLedger: FinOpsLedger;
   readonly mcpClient: McpClientManager;
   readonly deepResearch: DeepResearchEngine;
@@ -293,6 +324,37 @@ const auditLogger: AuditLogger = options.auditLogger ?? (persistenceEnabled ? ne
   });
   const geminiAdapter = new GeminiProviderAdapter();
   const anthropicAdapter = new AnthropicProviderAdapter();
+  const sovereignCloud = new SovereignCloudAdapter();
+
+  const hardwareProfiler = new HardwareProfiler();
+  const modelRecommender = new ModelRecommender();
+  const localRuntimeManager = new LocalRuntimeManager();
+  const binaryManager = new BinaryManager({ dataDir: persistenceEnabled ? options.dataDir! : undefined });
+  const modelHub = new ModelHubManager({ dataDir: persistenceEnabled ? options.dataDir! : undefined });
+  let cachedLlamaBinaryAvailable = false;
+  try {
+    cachedLlamaBinaryAvailable = (await binaryManager.resolveBinaryPath('llama-server')).found;
+  } catch {
+    cachedLlamaBinaryAvailable = false;
+  }
+
+  const memoryEngine = new SqliteMemoryEngine({
+    dataDir: persistenceEnabled ? options.dataDir! : undefined,
+    embeddingModel: 'noxxin-embed-nomic',
+    embeddingDimensions: 384,
+  });
+  memoryEngine.open();
+
+  const sovereignEngine = new SovereignEngineManager({
+    dataDir: persistenceEnabled ? options.dataDir! : undefined,
+    driver: persistenceEnabled ? memoryEngine.driver : undefined,
+    binaryManager,
+    modelHub,
+    hardwareProfiler,
+  });
+  const sovereignEmbeddings = new SovereignEmbeddingsManager({ engine: sovereignEngine });
+  memoryEngine.setEmbeddingProvider(sovereignEmbeddings);
+  const noxxinNativeAdapter = new NoxxinNativeAdapter({ engine: sovereignEngine });
 
   const fallbackOrder = (process.env.NOX_ROUTER_FALLBACK_ORDER ?? '')
     .split(',')
@@ -301,7 +363,9 @@ const auditLogger: AuditLogger = options.auditLogger ?? (persistenceEnabled ? ne
 
   const coreRouter = new CoreRouter({
     adapters: [
+      { adapter: noxxinNativeAdapter, registration: noxxinNativeAdapter.toRegistration() },
       { adapter: noxAdapter, registration: noxAdapter.toRegistration() },
+      { adapter: sovereignCloud, registration: sovereignCloud.toRegistration() },
       { adapter: geminiAdapter, registration: geminiAdapter.toRegistration() },
       { adapter: anthropicAdapter, registration: anthropicAdapter.toRegistration() },
     ],
@@ -324,20 +388,18 @@ const auditLogger: AuditLogger = options.auditLogger ?? (persistenceEnabled ? ne
     ? new PersistentPartitionedMemoryStore({ dataDir: options.dataDir! })
     : new InMemoryPartitionedMemoryStore();
 
-  const memoryEngine = new SqliteMemoryEngine({
-    dataDir: persistenceEnabled ? options.dataDir! : undefined,
-    embeddingModel: 'local-stub',
-    embeddingDimensions: 384,
-  });
-  memoryEngine.open();
-
   const evolutionRegistry = persistenceEnabled
     ? new PersistentEvolutionRegistry({ dataDir: options.dataDir! })
     : new InMemoryEvolutionRegistry();
 
   const evolution = new EvolutionManager({ registry: evolutionRegistry });
 
-  const embeddingProvider = new OpenAiCompatibleEmbeddingAdapter({});
+  const openAiEmbedding = new OpenAiCompatibleEmbeddingAdapter({});
+  const embeddingProvider: EmbeddingProviderAdapter = {
+    id: 'noxxin-hybrid-embeddings',
+    isConfigured: () => openAiEmbedding.isConfigured() || sovereignEmbeddings.isConfigured(),
+    embed: (texts: string[]) => (openAiEmbedding.isConfigured() ? openAiEmbedding.embed(texts) : sovereignEmbeddings.embed(texts)),
+  };
 
   const knowledgeRagEnabled = options.enableKnowledgeRag ?? persistenceEnabled;
   const ragEngine = new HybridRagEngine({
@@ -381,15 +443,17 @@ const auditLogger: AuditLogger = options.auditLogger ?? (persistenceEnabled ? ne
   const authMode: 'local' | 'token' = (options.authMode ?? process.env.NOX_AUTH_MODE ?? 'local').toLowerCase() === 'token' ? 'token' : 'local';
 
   // ── M4: Hardware-aware local model intelligence ──────────────────────────
-  const hardwareProfiler = new HardwareProfiler();
-  const modelRecommender = new ModelRecommender();
-  const localRuntimeManager = new LocalRuntimeManager();
   const finopsLedger = new FinOpsLedger(persistenceEnabled ? { driver: memoryEngine.driver } : {});
   finopsLedger.open();
 
   // ── M5: Branching conversations & context budget ─────────────────────────
   const conversationStore = new ConversationBranchStore(persistenceEnabled ? { driver: memoryEngine.driver } : {});
   conversationStore.open();
+
+  const datasetExporter = new TrainingDatasetExporter({
+    conversationStore,
+    evalStore,
+  });
 
   // ── M6/M7: MCP client, Deep Research & NOXXIN PRIME DAG ─────────────────
   const mcpClient = new McpClientManager(persistenceEnabled ? { driver: memoryEngine.driver } : {});
@@ -429,26 +493,36 @@ const auditLogger: AuditLogger = options.auditLogger ?? (persistenceEnabled ? ne
   const status = (): PlatformStatus => {
     const studioAdapterStatuses: PlatformStudioAdapterStatus[] = [];
     for (const [mediaType, adapter] of Object.entries(studioAdapters)) {
+      const mode = (adapter as { mode?: StudioAdapterMode }).mode ?? (adapter.configured ? 'cloud_api' : 'not_running');
       studioAdapterStatuses.push({
         mediaType: mediaType as MediaType,
         configured: adapter.configured ?? false,
+        mode,
         licenseInfo: adapter.licenseInfo,
       });
     }
 
+    const activePrimaryProvider = noxxinNativeAdapter.configured
+      ? noxxinNativeAdapter
+      : noxAdapter.configured
+        ? noxAdapter
+        : sovereignCloud.configured
+          ? sovereignCloud
+          : noxAdapter;
+
     return {
       llmProvider: {
-        configured: noxAdapter.configured,
-        id: noxAdapter.id,
-        kind: noxAdapter.kind,
-        capabilities: [...noxAdapter.capabilities],
+        configured: activePrimaryProvider.configured,
+        id: activePrimaryProvider.id,
+        kind: activePrimaryProvider.kind,
+        capabilities: [...activePrimaryProvider.capabilities],
       },
       skills: {
         loaded: skillRegistry.listSkills().length,
         total: 10,
       },
       modules: [
-        { name: 'core_router', ready: noxAdapter.configured },
+        { name: 'core_router', ready: noxxinNativeAdapter.configured || noxAdapter.configured || sovereignCloud.configured || geminiAdapter.configured || anthropicAdapter.configured },
         { name: 'skill_registry', ready: skillRegistry.listSkills().length > 0 },
         { name: 'tool_gateway', ready: toolGateway.listTools().length > 0 },
         { name: 'memory_system', ready: true },
@@ -470,6 +544,13 @@ const auditLogger: AuditLogger = options.auditLogger ?? (persistenceEnabled ? ne
       authMode,
       persistenceEnabled,
       embeddingConfigured: embeddingProvider.isConfigured(),
+      sovereignEmbeddingsConfigured: sovereignEmbeddings.isConfigured(),
+      sovereignEngine: {
+        running: sovereignEngine.isRunning(),
+        modelId: sovereignEngine.getLastActiveModelId(),
+        binaryAvailable: cachedLlamaBinaryAvailable,
+      },
+      sovereignCloud: sovereignCloud.getStatus(),
       knowledgeRagReady: knowledgeRagEnabled,
       studioReady: true,
       studioAdapters: studioAdapterStatuses,
@@ -575,7 +656,7 @@ const auditLogger: AuditLogger = options.auditLogger ?? (persistenceEnabled ? ne
     try {
       finopsLedger.checkBudget(finopsUser, providerId, privacyMode);
     } catch (error) {
-      if (error instanceof Error && error.name === 'BudgetExceededError') throw error;
+      if (error instanceof Error && (error.name === 'BudgetExceededError' || error.name === 'PrivacyPolicyViolationError')) throw error;
       // Non-fatal: never break chat on ledger errors.
     }
 
@@ -973,6 +1054,12 @@ const auditLogger: AuditLogger = options.auditLogger ?? (persistenceEnabled ? ne
     hardwareProfiler,
     modelRecommender,
     localRuntimeManager,
+    binaryManager,
+    modelHub,
+    sovereignEngine,
+    sovereignEmbeddings,
+    sovereignCloud,
+    datasetExporter,
     finopsLedger,
     mcpClient,
     deepResearch,
@@ -987,6 +1074,7 @@ const auditLogger: AuditLogger = options.auditLogger ?? (persistenceEnabled ? ne
     chatStream,
     streamConversationMessage,
     close: () => {
+      void sovereignEngine.stop();
       localRuntimeManager.close();
       conversationStore.close();
       mcpClient.close();

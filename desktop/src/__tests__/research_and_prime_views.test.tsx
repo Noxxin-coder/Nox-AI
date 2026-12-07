@@ -122,9 +122,9 @@ describe('Wave 3: ResearchView & WorkspacesPrimeView', () => {
 
     await waitFor(() => {
       expect(screen.getByText('Research & MCP Workbench')).toBeInTheDocument();
+      expect(screen.getByText(/Untrusted Isolation/i)).toBeInTheDocument();
+      expect(screen.getByText(/Cross-Source Contradictions/i)).toBeInTheDocument();
     });
-    expect(screen.getByText(/Untrusted Isolation/i)).toBeInTheDocument();
-    expect(screen.getByText(/Cross-Source Contradictions/i)).toBeInTheDocument();
 
     const queryInput = screen.getByLabelText('Research query');
     fireEvent.change(queryInput, { target: { value: 'Tauri IPC security' } });

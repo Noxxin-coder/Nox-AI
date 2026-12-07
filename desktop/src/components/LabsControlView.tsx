@@ -2,9 +2,10 @@
  * LabsControlView.tsx — Phase M11 NOXXIN LABS, Eval Runner & Declarative Plugin SDK.
  */
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   deletePlugin,
+  exportTrainingDataset,
   listLabsAudit,
   listLabsEvals,
   listLabsFeatures,
@@ -15,6 +16,7 @@ import {
   rollbackLabsFeature,
   runLabsEval,
   setPluginEnabled,
+  type ExportDatasetResult,
   type LabsAuditEntry,
   type LabsEvalRun,
   type LabsFeatureRecord,
@@ -86,6 +88,20 @@ export function LabsControlView({ userId = DEFAULT_USER_ID, onNotify }: LabsCont
   const [pluginPerms, setPluginPerms] = useState<Array<0 | 1 | 2 | 3>>([0]);
   const [registeringPlugin, setRegisteringPlugin] = useState(false);
 
+  // Model Factory (ChatML Dataset Export)
+  const [consentConfirmed, setConsentConfirmed] = useState(false);
+  const [includeEvalCases, setIncludeEvalCases] = useState(true);
+  const [exportingDataset, setExportingDataset] = useState(false);
+  const [datasetResult, setDatasetResult] = useState<ExportDatasetResult | null>(null);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -94,6 +110,7 @@ export function LabsControlView({ userId = DEFAULT_USER_ID, onNotify }: LabsCont
         listLabsFeatures(),
         listPlugins(userId),
       ]);
+      if (!isMountedRef.current) return;
       setFeatures(featRes.features);
       setPlugins(plugRes.plugins);
 
@@ -102,15 +119,17 @@ export function LabsControlView({ userId = DEFAULT_USER_ID, onNotify }: LabsCont
           listLabsEvals(20),
           listLabsAudit(50),
         ]);
+        if (!isMountedRef.current) return;
         setEvalRuns(evRes.runs);
         setAuditEntries(audRes.entries);
       } catch {
         // Non-operator token in token mode gracefully hides operator-only audit/eval lists until configured
       }
     } catch (err) {
+      if (!isMountedRef.current) return;
       setError({ message: err instanceof Error ? err.message : 'Failed to load Labs & Plugins.' });
     } finally {
-      setLoading(false);
+      if (isMountedRef.current) setLoading(false);
     }
   }, [userId]);
 
@@ -182,6 +201,43 @@ export function LabsControlView({ userId = DEFAULT_USER_ID, onNotify }: LabsCont
     } catch (err) {
       setError({ message: err instanceof Error ? err.message : 'Rollback failed.', code: (err as { code?: string }).code });
     }
+  };
+
+  const handleExportDataset = async () => {
+    if (!consentConfirmed || exportingDataset) return;
+    setExportingDataset(true);
+    setError(null);
+    try {
+      const result = await exportTrainingDataset(userId, {
+        consentConfirmed: true,
+        includeConversations: true,
+        includeEvalCases,
+      });
+      setDatasetResult(result);
+      onNotify?.({
+        type: 'success',
+        title: 'Training Dataset Exported',
+        message: `${result.recordCount} ChatML records (${result.redactedCount} redacted).`,
+      });
+    } catch (err) {
+      setError({
+        message: err instanceof Error ? err.message : 'Dataset export failed.',
+        code: (err as { code?: string }).code,
+      });
+    } finally {
+      setExportingDataset(false);
+    }
+  };
+
+  const handleDownloadJsonl = () => {
+    if (!datasetResult) return;
+    const blob = new Blob([datasetResult.jsonl], { type: 'application/x-ndjson;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'noxxin-training-chatml.jsonl';
+    link.click();
+    URL.revokeObjectURL(url);
   };
 
   const togglePermTier = (tier: 0 | 1 | 2 | 3) => {
@@ -393,6 +449,71 @@ export function LabsControlView({ userId = DEFAULT_USER_ID, onNotify }: LabsCont
               </div>
             </Card>
           </div>
+
+          <Card title="Model Factory — Train Your Own NOXXIN-Core">
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <p style={{ margin: 0, fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+                Export a user-scoped ChatML JSONL training file with deterministic PII &amp; secret scrubbing
+                (API keys, Bearer tokens, private keys, emails replaced before output) for{' '}
+                <code>training/train_noxxin_core.py</code>.
+              </p>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, color: 'var(--text-primary)', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={consentConfirmed}
+                  onChange={(e) => setConsentConfirmed(e.target.checked)}
+                />
+                <span>I explicitly consent to export my scrubbed conversations into local ChatML JSONL training data.</span>
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--text-secondary)', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={includeEvalCases}
+                  onChange={(e) => setIncludeEvalCases(e.target.checked)}
+                />
+                <span>Include passing Labs skill evaluation examples</span>
+              </label>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onClick={() => void handleExportDataset()}
+                  isLoading={exportingDataset}
+                  isDisabled={!consentConfirmed}
+                >
+                  Export ChatML JSONL
+                </Button>
+                {datasetResult && (
+                  <>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={handleDownloadJsonl}
+                      isDisabled={datasetResult.recordCount === 0 || !datasetResult.jsonl}
+                    >
+                      Download .jsonl
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => { void navigator.clipboard?.writeText(datasetResult.jsonl); }}
+                      isDisabled={datasetResult.recordCount === 0 || !datasetResult.jsonl}
+                    >
+                      Copy JSONL
+                    </Button>
+                    <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                      Exported {datasetResult.recordCount} records ({datasetResult.redactedCount} secrets/PII scrubbed)
+                    </span>
+                    {datasetResult.recordCount === 0 && (
+                      <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                        No eligible conversation or eval records matched yet — send a chat or run a skill eval first.
+                      </span>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+          </Card>
 
           <Card title={`Evolution Pipeline (${features.length})`}>
             {features.length === 0 ? (

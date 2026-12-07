@@ -2,7 +2,7 @@
  * chatApi.ts — Typed client for M5 Branching Conversations, Context Budget & SSE Streaming.
  *
  * Uses getSidecarCredentials() in memory only. Never stores bearer tokens in
- * localStorage/sessionStorage and never uses innerHTML.
+ * localStorage/sessionStorage and never uses raw DOM HTML injection.
  */
 
 import { getSidecarCredentials, type SidecarCredentials } from './tauriBridge';

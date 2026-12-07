@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { statSync, statfsSync } from 'node:fs';
+import { isIP } from 'node:net';
 import { platform as osPlatform, arch as osArch, cpus as osCpus, totalmem, freemem, homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -34,8 +35,9 @@ export interface HardwareProbeDeps {
 const NVMI_SMI_TIMEOUT_MS = 3000;
 
 function isLoopbackHostname(hostname: string): boolean {
-  const lower = hostname.toLowerCase();
-  return lower === 'localhost' || lower === '127.0.0.1' || lower === '::1' || lower.startsWith('127.');
+  const clean = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (clean === 'localhost' || clean === '127.0.0.1' || clean === '::1') return true;
+  return isIP(clean) === 4 && clean.startsWith('127.');
 }
 
 export class HardwareProfiler {

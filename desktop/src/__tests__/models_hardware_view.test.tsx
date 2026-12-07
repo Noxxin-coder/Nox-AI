@@ -20,6 +20,13 @@ const mockUnloadModel = vi.fn();
 const mockBenchmarkModel = vi.fn();
 const mockGetFinOpsSummary = vi.fn();
 const mockSetFinOpsBudget = vi.fn();
+const mockGetSovereignStatus = vi.fn();
+const mockGetSovereignCatalog = vi.fn();
+const mockImportSovereignModel = vi.fn();
+const mockStartSovereignModel = vi.fn();
+const mockStopSovereignEngine = vi.fn();
+const mockDownloadSovereignBinary = vi.fn();
+const mockDeleteSovereignModel = vi.fn();
 
 vi.mock('../lib/modelsApi', () => ({
   getHardwareProfile: (...a: unknown[]) => mockGetHardwareProfile(...a),
@@ -29,6 +36,15 @@ vi.mock('../lib/modelsApi', () => ({
   benchmarkModel: (...a: unknown[]) => mockBenchmarkModel(...a),
   getFinOpsSummary: (...a: unknown[]) => mockGetFinOpsSummary(...a),
   setFinOpsBudget: (...a: unknown[]) => mockSetFinOpsBudget(...a),
+  getSovereignStatus: (...a: unknown[]) => mockGetSovereignStatus(...a),
+  getSovereignCatalog: (...a: unknown[]) => mockGetSovereignCatalog(...a),
+  getSovereignOnboarding: vi.fn().mockResolvedValue({ needsSetup: false }),
+  downloadSovereignBinary: (...a: unknown[]) => mockDownloadSovereignBinary(...a),
+  downloadSovereignModel: vi.fn(),
+  importSovereignModel: (...a: unknown[]) => mockImportSovereignModel(...a),
+  startSovereignModel: (...a: unknown[]) => mockStartSovereignModel(...a),
+  stopSovereignEngine: (...a: unknown[]) => mockStopSovereignEngine(...a),
+  deleteSovereignModel: (...a: unknown[]) => mockDeleteSovereignModel(...a),
 }));
 
 const profile = {
@@ -63,6 +79,21 @@ beforeEach(() => {
   mockUnloadModel.mockResolvedValue({ ok: true, message: 'Unloaded.' });
   mockBenchmarkModel.mockResolvedValue({ benchmark: { runtime: 'ollama', model: 'qwen2.5:7b', ttftMs: 42, totalMs: 500, tokensOut: 16, tokensPerSec: 32 } });
   mockSetFinOpsBudget.mockResolvedValue({ budget: { dailyUsdLimit: 9, monthlyUsdLimit: 90 } });
+  mockGetSovereignStatus.mockResolvedValue({
+    engine: { running: false, modelId: null, port: null, baseUrl: null, pid: null, binaryAvailable: true, lastActiveModelId: 'noxxin-core-3b-q4', error: null },
+    binaries: {},
+    embeddings: { id: 'noxxin-embeddings', model: 'noxxin-embed-nomic', configured: false },
+    cloud: { configured: false, model: 'noxxin-core-cloud', endpointHost: null },
+    installedModels: [
+      { id: 'noxxin-core-3b-q4', name: 'NOXXIN Core 3B', filename: 'q.gguf', filePath: '/models/q.gguf', sizeBytes: 1000, sha256: 'abc', license: 'Apache-2.0', role: 'chat', source: 'hub', installedAt: new Date().toISOString() },
+    ],
+  });
+  mockGetSovereignCatalog.mockResolvedValue({ models: [], recommendationId: 'noxxin-core-3b-q4' });
+  mockImportSovereignModel.mockResolvedValue({ model: { id: 'imported-1', name: 'Imported' } });
+  mockStartSovereignModel.mockResolvedValue({ status: { running: true, modelId: 'noxxin-core-3b-q4' } });
+  mockStopSovereignEngine.mockResolvedValue({ status: { running: false, modelId: null } });
+  mockDownloadSovereignBinary.mockResolvedValue({ result: { kind: 'llama-server', path: '/bin/llama-server', sha256: 'deadbeef', bytes: 1024 } });
+  mockDeleteSovereignModel.mockResolvedValue({ deleted: true, modelId: 'noxxin-core-3b-q4' });
 });
 
 describe('ModelsHardwareView', () => {
@@ -170,6 +201,80 @@ describe('ModelsHardwareView', () => {
     fireEvent.keyDown(paletteInput, { key: 'Enter' });
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: /models, hardware & finops/i })).toBeInTheDocument();
+    });
+  });
+
+  it('renders Sovereign Native Engine, Sovereign Embeddings, and honest noxxin-cloud status', async () => {
+    mockGetSovereignStatus.mockResolvedValue({
+      engine: { running: true, modelId: 'noxxin-core-3b-q4', port: 45123, baseUrl: 'http://127.0.0.1:45123', pid: 123, binaryAvailable: true, lastActiveModelId: 'noxxin-core-3b-q4', error: null },
+      binaries: {},
+      embeddings: { id: 'noxxin-embeddings', model: 'noxxin-embed-nomic', configured: true },
+      cloud: { configured: true, model: 'noxxin-core-cloud', endpointHost: 'gpu.selfhosted.local:8000' },
+      installedModels: [
+        { id: 'noxxin-core-3b-q4', name: 'NOXXIN Core 3B', filename: 'q.gguf', filePath: '/models/q.gguf', sizeBytes: 1000, sha256: 'abc', license: 'Apache-2.0', role: 'chat', source: 'hub', installedAt: new Date().toISOString() },
+      ],
+    });
+    render(<ModelsHardwareView onOpenSetupWizard={vi.fn()} />);
+    await waitFor(() => {
+      expect(screen.getByText(/noxxin-native \(Local\)/i)).toBeInTheDocument();
+      expect(screen.getByText(/gpu\.selfhosted\.local:8000/i)).toBeInTheDocument();
+      expect(screen.getByText(/NOXXIN Core 3B/i)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /1-Click Setup Wizard/i })).toBeInTheDocument();
+    });
+  });
+
+  it('renders honest Not Configured status for noxxin-cloud when cluster URL is unset', async () => {
+    render(<ModelsHardwareView />);
+    await waitFor(() => {
+      expect(screen.getByText(/noxxin-cloud \(Self-Hosted GPU\)/i)).toBeInTheDocument();
+      expect(screen.getByText(/Not Configured/i)).toBeInTheDocument();
+      expect(screen.getByText(/NOX_SOVEREIGN_CLOUD_URL/i)).toBeInTheDocument();
+    });
+  });
+
+  it('starts and stops a Sovereign Engine model and deletes an installed model', async () => {
+    const onNotify = vi.fn();
+    render(<ModelsHardwareView onNotify={onNotify} />);
+    await waitFor(() => {
+      expect(screen.getByText(/NOXXIN Core 3B/i)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /^Start$/i }));
+    await waitFor(() => {
+      expect(mockStartSovereignModel).toHaveBeenCalledWith('desktop-user', 'noxxin-core-3b-q4');
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /^Delete$/i }));
+    await waitFor(() => {
+      expect(mockDeleteSovereignModel).toHaveBeenCalledWith('desktop-user', 'noxxin-core-3b-q4');
+    });
+  });
+
+  it('installs llama-server binary cleanly when binaryAvailable is false', async () => {
+    mockGetSovereignStatus.mockResolvedValueOnce({
+      engine: { running: false, modelId: null, port: null, baseUrl: null, pid: null, binaryAvailable: false, lastActiveModelId: null, error: null },
+      binaries: {},
+      embeddings: { id: 'noxxin-embeddings', model: 'noxxin-embed-nomic', configured: false },
+      cloud: { configured: false, model: 'noxxin-core-cloud', endpointHost: null },
+      installedModels: [],
+    });
+    render(<ModelsHardwareView />);
+    const installBtn = await screen.findByRole('button', { name: /Install llama-server/i });
+    fireEvent.click(installBtn);
+    await waitFor(() => {
+      expect(mockDownloadSovereignBinary).toHaveBeenCalledWith('desktop-user', 'llama-server');
+    });
+  });
+
+  it('imports a local .gguf model from ModelsHardwareView', async () => {
+    render(<ModelsHardwareView />);
+    await waitFor(() => {
+      expect(screen.getByLabelText(/Import local \.gguf path/i)).toBeInTheDocument();
+    });
+    fireEvent.change(screen.getByLabelText(/Import local \.gguf path/i), { target: { value: 'C:\\models\\my-noxxin.gguf' } });
+    fireEvent.click(screen.getByRole('button', { name: /Import Local \.gguf/i }));
+    await waitFor(() => {
+      expect(mockImportSovereignModel).toHaveBeenCalledWith('desktop-user', 'C:\\models\\my-noxxin.gguf', undefined);
     });
   });
 

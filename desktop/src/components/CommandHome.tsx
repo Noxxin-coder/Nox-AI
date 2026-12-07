@@ -10,6 +10,7 @@ interface CommandHomeProps {
   settings: DesktopSettings;
   view?: CommandView;
   onViewChange?: (view: CommandView) => void;
+  onOpenSetupWizard?: () => void;
   refreshKey?: number;
 }
 
@@ -23,7 +24,7 @@ interface ReadyzResponse {
   modulesReady: number;
 }
 
-export default function CommandHome({ settings, view = 'overview', onViewChange, refreshKey = 0 }: CommandHomeProps): React.ReactElement {
+export default function CommandHome({ settings, view = 'overview', onViewChange, onOpenSetupWizard, refreshKey = 0 }: CommandHomeProps): React.ReactElement {
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
   const [snap, setSnap] = useState<SystemSnapshot | null>(null);
   const [sidecar, setSidecar] = useState<SidecarStatus | null>(null);
@@ -99,14 +100,21 @@ export default function CommandHome({ settings, view = 'overview', onViewChange,
       </header>
 
       {/* View tabs */}
-      <div style={{ display: 'flex', gap: 8, marginBottom: 20 }}>
-        <TabButton active={view === 'overview'} onClick={() => onViewChange?.('overview')}>System Overview</TabButton>
-        <TabButton active={view === 'chat'} onClick={() => onViewChange?.('chat')}>Chat &amp; Canvas</TabButton>
-        <TabButton active={view === 'models'} onClick={() => onViewChange?.('models')}>Models &amp; Hardware</TabButton>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 20, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <TabButton active={view === 'overview'} onClick={() => onViewChange?.('overview')}>System Overview</TabButton>
+          <TabButton active={view === 'chat'} onClick={() => onViewChange?.('chat')}>Chat &amp; Canvas</TabButton>
+          <TabButton active={view === 'models'} onClick={() => onViewChange?.('models')}>Models &amp; Hardware</TabButton>
+        </div>
+        {onOpenSetupWizard && (
+          <button type="button" onClick={onOpenSetupWizard} style={actionButtonStyle(false)}>
+            1-Click Sovereign Setup Wizard
+          </button>
+        )}
       </div>
 
       {view === 'models' ? (
-        <ModelsHardwareView />
+        <ModelsHardwareView onOpenSetupWizard={onOpenSetupWizard} />
       ) : view === 'chat' ? (
         <ChatWorkspaceView defaultOperatingMode={settings.operatingMode} />
       ) : (

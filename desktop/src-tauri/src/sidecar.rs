@@ -1,20 +1,20 @@
 use crate::config::{app_data_dir, ConfigStore, DesktopSettings};
-use crate::hardware::get_system_snapshot;
 use crate::logging::{init_logging, log};
-use crate::secrets::{delete_secret, has_secret, read_allowlisted_env_pairs, set_secret};
+use crate::secrets::read_allowlisted_env_pairs;
 use rand::RngCore;
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::net::TcpListener;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SidecarStatus {
     pub state: String,
     pub port: Option<u16>,
@@ -26,7 +26,7 @@ pub struct SidecarStatus {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "camelCase")]
 pub struct ReadyzResponse {
     pub ready: bool,
     pub skills_loaded: usize,
@@ -56,21 +56,85 @@ impl SidecarState {
     }
 }
 
-/// Resolve the sidecar entry point. In production it lives under the Tauri
-/// resource dir (externalBin: dist/src/sidecar.js); in dev we fall back to
-/// the workspace-relative `dist/src/sidecar.js`.
+/// Resolve bundled Node.js runtime first so end users NEVER require system Node.js.
+/// Order:
+///   1. `NOX_NODE_BIN` explicit override (if file exists)
+///   2. Bundled `runtime/node[.exe]` inside Tauri `resource_dir` (`sidecar/runtime` or `resources/sidecar/runtime`)
+///   3. Staged dev `resources/sidecar/runtime/node[.exe]` under `CARGO_MANIFEST_DIR`
+///   4. System `node` binary on `PATH`
+fn resolve_node_executable_from_dirs(resource_dir: Option<PathBuf>, dev_root: Option<PathBuf>) -> PathBuf {
+    if let Ok(explicit) = std::env::var("NOX_NODE_BIN") {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed);
+            if p.is_file() {
+                return p;
+            }
+        }
+    }
+
+    let node_exe = if cfg!(windows) { "node.exe" } else { "node" };
+
+    if let Some(rd) = resource_dir {
+        let candidates = [
+            rd.join("sidecar").join("runtime").join(node_exe),
+            rd.join("resources").join("sidecar").join("runtime").join(node_exe),
+            rd.join("runtime").join(node_exe),
+        ];
+        for cand in candidates {
+            if cand.is_file() {
+                return cand;
+            }
+        }
+    }
+
+    if let Some(root) = dev_root {
+        let staged_dev = root.join("resources").join("sidecar").join("runtime").join(node_exe);
+        if staged_dev.is_file() {
+            return staged_dev;
+        }
+    }
+
+    PathBuf::from(node_exe)
+}
+
+fn resolve_node_executable(app: &AppHandle) -> PathBuf {
+    let rd = app.path().resource_dir().ok();
+    let dev_root = Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+    resolve_node_executable_from_dirs(rd, dev_root)
+}
+
+/// Resolve the sidecar entry point.
+/// Priority:
+///   1. `NOX_SIDECAR_ENTRY` explicit override (if file exists)
+///   2. Tauri bundled resource dir (`sidecar/dist/src/sidecar.js` or `resources/sidecar/dist/src/sidecar.js`)
+///   3. Dev-mode fallback (`../../dist/src/sidecar.js`)
 fn resolve_sidecar_entry(app: &AppHandle) -> Result<PathBuf, String> {
-    // Tauri 2: sidecars listed in `tauri.bundle.externalBin` are exposed here.
-    if let Some(resource_dir) = app.path_resolver().resource_dir() {
-        let candidate = resource_dir.join("sidecar.js");
-        if candidate.exists() {
-            return Ok(candidate);
+    if let Ok(explicit) = std::env::var("NOX_SIDECAR_ENTRY") {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed);
+            if p.is_file() {
+                return Ok(p);
+            }
+        }
+    }
+    if let Ok(resource_dir) = app.path().resource_dir() {
+        let candidates = [
+            resource_dir.join("sidecar").join("dist").join("src").join("sidecar.js"),
+            resource_dir.join("resources").join("sidecar").join("dist").join("src").join("sidecar.js"),
+            resource_dir.join("sidecar.js"),
+        ];
+        for candidate in candidates {
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
         }
     }
     // Dev-mode fallback: run from the repo root `dist/`.
     let dev_candidate = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../dist/src/sidecar.js");
-    if dev_candidate.exists() {
+    if dev_candidate.is_file() {
         return Ok(dev_candidate);
     }
     Err("sidecar entry point not found (build the TypeScript core first: npm run build)".into())
@@ -110,15 +174,21 @@ fn sidecar_env(
     fs::create_dir_all(&data_dir)
         .map_err(|e| format!("cannot create NOX_DATA_DIR: {e}"))?;
     let skills_dir = app
-        .path_resolver()
+        .path()
         .resource_dir()
-        .map(|rd| rd.join("sidecar").join("skills"))
-        .filter(|p| p.exists())
+        .ok()
+        .and_then(|rd| {
+            let candidates = [
+                rd.join("sidecar").join("skills"),
+                rd.join("resources").join("sidecar").join("skills"),
+            ];
+            candidates.into_iter().find(|p| p.is_dir())
+        })
         .or_else(|| {
             // Dev-mode fallback: repo root skills/
             let dev_skills = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("../../skills");
-            if dev_skills.exists() {
+            if dev_skills.is_dir() {
                 Some(dev_skills)
             } else {
                 None
@@ -150,22 +220,39 @@ fn sidecar_env(
     Ok(env)
 }
 
-/// Spawn the sidecar child process. Returns (child, port, token).
-fn spawn_sidecar(app: &AppHandle) -> Result<(Child, u16, String), String> {
+/// Spawn the sidecar child process. Returns (child, port, token, stdin).
+fn spawn_sidecar(app: &AppHandle) -> Result<(Child, u16, String, Option<std::process::ChildStdin>), String> {
+    let node_bin = resolve_node_executable(app);
     let entry = resolve_sidecar_entry(app)?;
     let port = pick_free_port()?;
     let token = new_token();
     let admin_token = new_token();
     let env = sidecar_env(app, port, &token, &admin_token)?;
 
-    let mut child = Command::new("node")
-        .arg(&entry)
+    let mut cmd = Command::new(&node_bin);
+    cmd.arg(&entry)
         .envs(env)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("failed to spawn node sidecar: {e}"))?;
+        .stderr(Stdio::piped());
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let mut child = cmd.spawn().map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            format!(
+                "Node.js runtime not found ({}). Reinstall NOXXIN AI (bundled Node runtime), install Node.js 22+, or set NOX_NODE_BIN.",
+                node_bin.display()
+            )
+        } else {
+            format!("failed to spawn node sidecar ({}): {e}", node_bin.display())
+        }
+    })?;
 
     // Capture startup stderr for diagnostics if it exits immediately.
     let _ = child.stderr.take();
@@ -237,7 +324,7 @@ fn stop_child(state: &SidecarState) -> Result<(), String> {
 
 /// Tauri command: get_sidecar_status — health-poll /readyz and report state.
 #[tauri::command]
-pub fn get_sidecar_status(app: AppHandle, state: tauri::State<'_, SidecarState>) -> SidecarStatus {
+pub fn get_sidecar_status(_app: AppHandle, state: tauri::State<'_, SidecarState>) -> SidecarStatus {
     let port = *state.port.lock().unwrap();
     let token = state.token.lock().unwrap().clone();
     let restart_count = *state.restart_count.lock().unwrap();
@@ -268,14 +355,12 @@ pub fn get_sidecar_status(app: AppHandle, state: tauri::State<'_, SidecarState>)
     }
 }
 
-/// Tauri command: restart_sidecar — stop existing, spawn new, health-poll.
-#[tauri::command]
-pub fn restart_sidecar(
-    app: AppHandle,
-    state: tauri::State<'_, SidecarState>,
+pub(crate) fn restart_sidecar_inner(
+    app: &AppHandle,
+    state: &SidecarState,
 ) -> Result<(), String> {
     stop_child(state)?;
-    let (child, port, token, stdin) = spawn_sidecar(&app)?;
+    let (child, port, token, stdin) = spawn_sidecar(app)?;
     *state.child.lock().unwrap() = Some(child);
     *state.stdin.lock().unwrap() = stdin;
     *state.port.lock().unwrap() = Some(port);
@@ -290,6 +375,15 @@ pub fn restart_sidecar(
         std::thread::sleep(Duration::from_millis(100));
     }
     Err("sidecar spawned but did not become healthy within 3s".into())
+}
+
+/// Tauri command: restart_sidecar — stop existing, spawn new, health-poll.
+#[tauri::command(async)]
+pub fn restart_sidecar(
+    app: AppHandle,
+    state: tauri::State<'_, SidecarState>,
+) -> Result<(), String> {
+    restart_sidecar_inner(&app, state.inner())
 }
 
 /// Tauri command: get_sidecar_credentials — returns baseUrl + ephemeral token
@@ -311,13 +405,14 @@ pub fn get_sidecar_credentials(
 
 /// Tauri command: get_app_info.
 #[tauri::command]
-pub fn get_app_info(app: AppHandle) -> Result<serde_json::Value, String> {
+pub fn get_app_info(_app: AppHandle) -> Result<serde_json::Value, String> {
     let data_dir = app_data_dir()?;
     let log_dir = data_dir.join("logs");
     init_logging(&log_dir);
     log("info", "get_app_info invoked");
     Ok(serde_json::json!({
         "appVersion": env!("CARGO_PKG_VERSION"),
+        "tauriVersion": "2",
         "osType": std::env::consts::OS,
         "osVersion": sysinfo::System::os_version().unwrap_or_default(),
         "arch": std::env::consts::ARCH,
@@ -328,7 +423,7 @@ pub fn get_app_info(app: AppHandle) -> Result<serde_json::Value, String> {
 
 /// Tauri command: get_settings.
 #[tauri::command]
-pub fn get_settings(app: AppHandle) -> Result<serde_json::Value, String> {
+pub fn get_settings(_app: AppHandle) -> Result<serde_json::Value, String> {
     let data_dir = app_data_dir()?;
     let store = ConfigStore::new(&data_dir);
     let settings = store.load().map_err(|e| format!("{e}"))?;
@@ -338,7 +433,7 @@ pub fn get_settings(app: AppHandle) -> Result<serde_json::Value, String> {
 /// Tauri command: save_settings.
 #[tauri::command]
 pub fn save_settings(
-    app: AppHandle,
+    _app: AppHandle,
     settings: DesktopSettings,
 ) -> Result<(), String> {
     let data_dir = app_data_dir()?;
@@ -350,25 +445,25 @@ pub fn save_settings(
 /// Tauri command: set_secret (write-only).
 #[tauri::command]
 pub fn set_secret(key: String, value: String) -> Result<(), String> {
-    set_secret(&key, &value).map_err(|e| e.to_string())
+    crate::secrets::set_secret(&key, &value).map_err(|e| e.to_string())
 }
 
 /// Tauri command: has_secret (boolean only).
 #[tauri::command]
 pub fn has_secret(key: String) -> Result<bool, String> {
-    has_secret(&key).map_err(|e| e.to_string())
+    crate::secrets::has_secret(&key).map_err(|e| e.to_string())
 }
 
 /// Tauri command: delete_secret.
-#[tauri::command(name = "delete_secret")]
+#[tauri::command(rename = "delete_secret")]
 pub fn delete_secret_cmd(key: String) -> Result<(), String> {
-    delete_secret(&key).map_err(|e| e.to_string())
+    crate::secrets::delete_secret(&key).map_err(|e| e.to_string())
 }
 
 /// Tauri command: get_system_snapshot.
 #[tauri::command]
 pub fn get_system_snapshot() -> Result<serde_json::Value, String> {
-    let snap = get_system_snapshot().map_err(|e| format!("{e}"))?;
+    let snap = crate::hardware::get_system_snapshot().map_err(|e| format!("{e}"))?;
     Ok(serde_json::to_value(&snap).map_err(|e| format!("{e}"))?)
 }
 
@@ -404,15 +499,51 @@ mod tests {
     }
 
     #[test]
-    fn live_spawn_healthz_readyz_stdin_drop_shutdown() {
-        use std::io::Read;
+    fn bundled_node_is_preferred_over_system_path() {
+        let dir = std::env::temp_dir().join(format!("nox-bundled-node-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let runtime_dir = dir.join("sidecar").join("runtime");
+        fs::create_dir_all(&runtime_dir).unwrap();
+        let exe = if cfg!(windows) { "node.exe" } else { "node" };
+        let bundled = runtime_dir.join(exe);
+        fs::write(&bundled, b"stub").unwrap();
+        let resolved = resolve_node_executable_from_dirs(Some(dir.clone()), None);
+        assert_eq!(resolved, bundled);
+        let _ = fs::remove_dir_all(&dir);
+    }
 
-        let entry = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../dist/src/sidecar.js");
+    #[test]
+    fn readyz_and_status_use_camelcase_json() {
+        let readyz_json = r#"{"ready":true,"skillsLoaded":10,"modulesReady":9}"#;
+        let parsed: ReadyzResponse = serde_json::from_str(readyz_json).expect("camelCase readyz must deserialize");
+        assert!(parsed.ready);
+        assert_eq!(parsed.skills_loaded, 10);
+        assert_eq!(parsed.modules_ready, 9);
+
+        let status = SidecarStatus {
+            state: "healthy".into(),
+            port: Some(4317),
+            skills_loaded: Some(10),
+            modules_ready: Some(9),
+            pid: Some(1234),
+            restart_count: 1,
+            last_error: None,
+        };
+        let v = serde_json::to_value(&status).unwrap();
+        assert_eq!(v["skillsLoaded"], 10);
+        assert_eq!(v["modulesReady"], 9);
+        assert_eq!(v["restartCount"], 1);
+    }
+
+    #[test]
+    fn live_spawn_healthz_readyz_stdin_drop_shutdown() {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let entry = manifest_dir.join("../../dist/src/sidecar.js");
         if !entry.exists() {
             eprintln!("skip: dist/src/sidecar.js not built (run npm run build first)");
             return;
         }
+        let skills_dir = manifest_dir.join("../../skills");
 
         let data_dir = std::env::temp_dir().join(format!(
             "nox-sidecar-test-{}",
@@ -421,11 +552,12 @@ mod tests {
         let _ = fs::remove_dir_all(&data_dir);
         fs::create_dir_all(&data_dir).unwrap();
 
-        let test_port = 43198u16;
+        let test_port = pick_free_port().expect("free port");
         let test_token = "test-sidecar-token-abc123";
+        let node_bin = resolve_node_executable_from_dirs(None, Some(manifest_dir));
 
-        let mut child = Command::new("node")
-            .arg(&entry)
+        let mut cmd = Command::new(&node_bin);
+        cmd.arg(&entry)
             .env("NOX_HOST", "127.0.0.1")
             .env("NOX_PORT", test_port.to_string())
             .env("NOX_AUTH_MODE", "token")
@@ -435,11 +567,13 @@ mod tests {
             .env("NOX_SIDECAR_STDIN_SHUTDOWN", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("failed to spawn sidecar");
+            .stderr(Stdio::piped());
+        if skills_dir.is_dir() {
+            cmd.env("NOX_SKILLS_DIR", &skills_dir);
+        }
+        let mut child = cmd.spawn().expect("failed to spawn sidecar");
 
-        let mut stdin = child.stdin.take().expect("stdin should be piped");
+        let stdin = child.stdin.take().expect("stdin should be piped");
 
         // Poll /readyz until healthy or timeout (~5s).
         let client = Client::builder()

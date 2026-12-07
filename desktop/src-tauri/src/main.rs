@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod config;
 mod diagnostics;
 mod hardware;
@@ -5,29 +7,24 @@ mod logging;
 mod secrets;
 mod sidecar;
 
-use diagnostics::export_diagnostics;
-use sidecar::{
-    get_app_info, get_settings, get_sidecar_credentials, get_sidecar_status,
-    get_system_snapshot, save_settings, set_secret, shutdown_sidecar, SidecarState,
-};
-use secrets::{delete_secret, has_secret};
-use tauri::{Manager, State};
+use sidecar::{shutdown_sidecar, SidecarState};
+use tauri::{Emitter, Manager};
 
 fn main() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .manage(SidecarState::new())
         .invoke_handler(tauri::generate_handler![
-            get_app_info,
-            get_settings,
-            save_settings,
-            set_secret,
-            has_secret,
-            delete_secret,
-            get_sidecar_status,
-            restart_sidecar_cmd,
-            get_sidecar_credentials,
-            get_system_snapshot,
-            export_diagnostics,
+            sidecar::get_app_info,
+            sidecar::get_settings,
+            sidecar::save_settings,
+            sidecar::set_secret,
+            sidecar::has_secret,
+            sidecar::delete_secret_cmd,
+            sidecar::get_sidecar_status,
+            sidecar::restart_sidecar,
+            sidecar::get_sidecar_credentials,
+            sidecar::get_system_snapshot,
+            diagnostics::export_diagnostics,
         ])
         .setup(|app| {
             let app_dir = config::app_data_dir()?;
@@ -35,18 +32,22 @@ fn main() {
             logging::init_logging(&log_dir);
             logging::log("info", "NOXXIN desktop native host starting");
 
-            build_tray(app)?;
+            build_tray(app.handle())?;
 
             Ok(())
-        })
-        .on_main_event(|app, event| {
-            if let tauri::RunEvent::ExitRequested { .. } = event {
-                if let Some(state) = app.try_state::<SidecarState>() {
-                    shutdown_sidecar(state.inner());
-                }
+        });
+
+    let app = builder
+        .build(tauri::generate_context!())
+        .expect("failed to build NOXXIN AI desktop host");
+
+    app.run(|app_handle, event| {
+        if let tauri::RunEvent::ExitRequested { .. } = event {
+            if let Some(state) = app_handle.try_state::<SidecarState>() {
+                shutdown_sidecar(state.inner());
             }
-        })
-        .run(tauri::generate_context!())
+        }
+    });
 }
 
 fn build_tray(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
@@ -57,39 +58,35 @@ fn build_tray(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> 
         .item(&tauri::menu::MenuItemBuilder::new("Quit").id("quit").build(app)?)
         .build()?;
 
-    tauri::tray::TrayIconBuilder::new()
+    let mut tray = tauri::tray::TrayIconBuilder::new()
         .menu(&menu)
-        .show_menu_on_left_click(true)
-        .on_menu_event(move |app, event| {
-            let app = app.app_handle();
-            match event.id.as_ref() {
-                "show" => {
-                    if let Some(win) = app.get_window("main") {
-                        let _ = win.show();
-                        let _ = win.set_focus();
-                    }
+        .show_menu_on_left_click(true);
+
+    if let Some(icon) = app.default_window_icon().cloned() {
+        tray = tray.icon(icon);
+    }
+
+    tray.on_menu_event(move |app, event| {
+        match event.id().as_ref() {
+            "show" => {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.show();
+                    let _ = win.set_focus();
                 }
-                "status" => {
-                    let _ = app.emit_all("tray::sidecar-status", serde_json::Value::Null);
-                }
-                "quit" => {
-                    if let Some(state) = app.try_state::<SidecarState>() {
-                        shutdown_sidecar(state.inner());
-                    }
-                    app.exit(0);
-                }
-                _ => {}
             }
-        })
-        .build(app)?;
+            "status" => {
+                let _ = app.emit("tray::sidecar-status", ());
+            }
+            "quit" => {
+                if let Some(state) = app.try_state::<SidecarState>() {
+                    shutdown_sidecar(state.inner());
+                }
+                app.exit(0);
+            }
+            _ => {}
+        }
+    })
+    .build(app)?;
 
     Ok(())
-}
-
-#[tauri::command(name = "restart_sidecar")]
-async fn restart_sidecar_cmd(
-    app: tauri::AppHandle,
-    state: State<'_, SidecarState>,
-) -> Result<(), String> {
-    sidecar::restart_sidecar(app, state.inner().clone())
 }

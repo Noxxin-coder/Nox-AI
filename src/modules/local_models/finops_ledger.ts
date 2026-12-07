@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { SqliteDriver } from '../memory_system/sqlite_driver.js';
+import { PrivacyPolicyViolationError } from '../core_router/errors.js';
 
 export type PrivacyMode = 'local' | 'hybrid' | 'cloud';
 
@@ -15,7 +16,7 @@ export interface UsageEntry {
   readonly cachedTokens?: number;
   readonly estimatedCostUsd: number;
   readonly latencyMs: number;
-  readonly tokensPerSec: number;
+  readonly tokensPerSec?: number;
   readonly createdAt?: string;
 }
 
@@ -58,6 +59,8 @@ interface PricingTier {
 // Conservative public list-price estimates (USD per 1M tokens). Local = free.
 const PRICING: Record<string, PricingTier> = {
   'nox-ai-core': { inputPerMillion: 0, outputPerMillion: 0 },
+  'noxxin-native': { inputPerMillion: 0, outputPerMillion: 0 },
+  'noxxin-cloud': { inputPerMillion: 0, outputPerMillion: 0 },
   ollama: { inputPerMillion: 0, outputPerMillion: 0 },
   'llama.cpp': { inputPerMillion: 0, outputPerMillion: 0 },
   gemini: { inputPerMillion: 0.125, outputPerMillion: 0.375 },
@@ -81,9 +84,9 @@ export function estimateCostUsd(providerId: string, tokensIn: number, tokensOut:
   return Math.round(cost * 1_000_000) / 1_000_000;
 }
 
-export function isLocalProvider(providerId: string, privacyMode?: PrivacyMode): boolean {
-  if (privacyMode === 'local') return true;
+export function isLocalProvider(providerId: string, _privacyMode?: PrivacyMode): boolean {
   const lower = providerId.toLowerCase();
+  if (lower.includes('cloud')) return false;
   return lower.includes('nox') || lower.includes('ollama') || lower.includes('llama');
 }
 
@@ -145,7 +148,7 @@ export class FinOpsLedger {
       cachedTokens: entry.cachedTokens ?? 0,
       estimatedCostUsd: entry.estimatedCostUsd,
       latencyMs: entry.latencyMs,
-      tokensPerSec: entry.tokensPerSec,
+      tokensPerSec: entry.tokensPerSec ?? (entry.latencyMs > 0 ? Math.round((entry.tokensOut / entry.latencyMs) * 1000 * 10) / 10 : 0),
       createdAt: entry.createdAt ?? this.now().toISOString(),
     };
     if (this.driver) {
@@ -248,7 +251,11 @@ export class FinOpsLedger {
   }
 
   checkBudget(userId: string, providerId: string, privacyMode?: PrivacyMode): void {
-    if (isLocalProvider(providerId, privacyMode)) return;
+    const local = isLocalProvider(providerId);
+    if (privacyMode === 'local' && !local) {
+      throw new PrivacyPolicyViolationError(`Provider "${providerId}" is blocked in privacyMode "local".`);
+    }
+    if (local) return;
     this.open();
     const summary = this.summary(userId);
     const { dailyUsdLimit, monthlyUsdLimit } = summary.budget;

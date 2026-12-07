@@ -6,7 +6,7 @@
  * injection. Bearer tokens stay in memory via modelsApi.
  */
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Card } from './ui/Card';
 import { Button } from './ui/Button';
 import { Badge } from './ui/Badge';
@@ -23,6 +23,14 @@ import {
   benchmarkModel,
   getFinOpsSummary,
   setFinOpsBudget,
+  getSovereignStatus,
+  getSovereignCatalog,
+  downloadSovereignBinary,
+  downloadSovereignModel,
+  importSovereignModel,
+  startSovereignModel,
+  stopSovereignEngine,
+  deleteSovereignModel,
   type HardwareProfile,
   type ModelRecommendation,
   type DetectRuntimesResult,
@@ -30,18 +38,21 @@ import {
   type BenchmarkResult,
   type FinOpsSummary,
   type LocalRuntimeKind,
+  type SovereignStatusResponse,
+  type SovereignCatalogEntry,
 } from '../lib/modelsApi';
 
 const DEFAULT_USER_ID = 'desktop-user';
 
 export interface ModelsHardwareViewProps {
   userId?: string;
+  onOpenSetupWizard?: () => void;
   onNotify?: (toast: { type: ToastType; title: string; message?: string }) => void;
 }
 
 type LoadState = 'loading' | 'error' | 'empty' | 'success';
 
-export function ModelsHardwareView({ userId = DEFAULT_USER_ID, onNotify }: ModelsHardwareViewProps): React.ReactElement {
+export function ModelsHardwareView({ userId = DEFAULT_USER_ID, onOpenSetupWizard, onNotify }: ModelsHardwareViewProps): React.ReactElement {
   const { addToast } = useToasts();
   const notify = useCallback(
     (type: ToastType, title: string, message?: string) => {
@@ -70,6 +81,36 @@ export function ModelsHardwareView({ userId = DEFAULT_USER_ID, onNotify }: Model
   const [monthlyCap, setMonthlyCap] = useState<string>('');
   const [savingBudget, setSavingBudget] = useState(false);
 
+  const [sovereignStatus, setSovereignStatus] = useState<SovereignStatusResponse | null>(null);
+  const [sovereignCatalog, setSovereignCatalog] = useState<SovereignCatalogEntry[]>([]);
+  const [sovereignRecId, setSovereignRecId] = useState<string | null>(null);
+  const [sovereignBusy, setSovereignBusy] = useState<string | null>(null);
+  const [importPath, setImportPath] = useState('');
+  const [importName, setImportName] = useState('');
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const loadSovereign = useCallback(async () => {
+    try {
+      const [statusRes, catalogRes] = await Promise.all([
+        getSovereignStatus(userId),
+        getSovereignCatalog(userId),
+      ]);
+      if (!isMountedRef.current) return;
+      setSovereignStatus(statusRes);
+      setSovereignCatalog(catalogRes.models);
+      setSovereignRecId(catalogRes.recommendationId);
+    } catch {
+      // Optional during offline unit tests that omit sovereign mocks
+    }
+  }, [userId]);
+
   const loadHardware = useCallback(async (forceRefresh = false) => {
     setHardwareState('loading');
     setHardwareError(null);
@@ -78,10 +119,12 @@ export function ModelsHardwareView({ userId = DEFAULT_USER_ID, onNotify }: Model
         getHardwareProfile(userId, forceRefresh),
         getModelRecommendations(userId, contextLength),
       ]);
+      if (!isMountedRef.current) return;
       setProfile(hw.profile);
       setRecommendations(rec.recommendations);
       setHardwareState('success');
     } catch (err) {
+      if (!isMountedRef.current) return;
       setHardwareError(err instanceof Error ? err.message : 'Failed to load hardware profile.');
       setHardwareState('error');
     }
@@ -92,10 +135,12 @@ export function ModelsHardwareView({ userId = DEFAULT_USER_ID, onNotify }: Model
     setRuntimeError(null);
     try {
       const result = await getLocalRuntimes(userId);
+      if (!isMountedRef.current) return;
       setRuntimes(result);
       const hasModels = result.ollama.models.length > 0 || result.llamaCpp.models.length > 0;
       setRuntimeState(hasModels || result.ollama.available || result.llamaCpp.available ? 'success' : 'empty');
     } catch (err) {
+      if (!isMountedRef.current) return;
       setRuntimeError(err instanceof Error ? err.message : 'Failed to load local runtimes.');
       setRuntimeState('error');
     }
@@ -106,11 +151,13 @@ export function ModelsHardwareView({ userId = DEFAULT_USER_ID, onNotify }: Model
     setFinopsError(null);
     try {
       const summary = await getFinOpsSummary(userId);
+      if (!isMountedRef.current) return;
       setFinops(summary);
       setDailyCap(String(summary.budget.dailyUsdLimit));
       setMonthlyCap(String(summary.budget.monthlyUsdLimit));
       setFinopsState('success');
     } catch (err) {
+      if (!isMountedRef.current) return;
       setFinopsError(err instanceof Error ? err.message : 'Failed to load FinOps summary.');
       setFinopsState('error');
     }
@@ -120,7 +167,90 @@ export function ModelsHardwareView({ userId = DEFAULT_USER_ID, onNotify }: Model
     void loadHardware();
     void loadRuntimes();
     void loadFinops();
-  }, [loadHardware, loadRuntimes, loadFinops]);
+    void loadSovereign();
+  }, [loadHardware, loadRuntimes, loadFinops, loadSovereign]);
+
+  const handleInstallBinary = useCallback(async () => {
+    setSovereignBusy('binary');
+    try {
+      await downloadSovereignBinary(userId, 'llama-server');
+      notify('success', 'Native Engine Installed', 'llama-server binary is ready.');
+      await loadSovereign();
+    } catch (err) {
+      notify('error', 'Binary Install Failed', err instanceof Error ? err.message : 'Unknown error');
+    } finally {
+      setSovereignBusy(null);
+    }
+  }, [userId, notify, loadSovereign]);
+
+  const handleDownloadCatalogModel = useCallback(async (catalogId: string) => {
+    setSovereignBusy(`dl:${catalogId}`);
+    try {
+      const { model } = await downloadSovereignModel(userId, catalogId);
+      notify('success', 'Model Downloaded', `${model.name} is ready to run locally.`);
+      await loadSovereign();
+    } catch (err) {
+      notify('error', 'Model Download Failed', err instanceof Error ? err.message : 'Unknown error');
+    } finally {
+      setSovereignBusy(null);
+    }
+  }, [userId, notify, loadSovereign]);
+
+  const handleImportModel = useCallback(async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!importPath.trim()) return;
+    setSovereignBusy('import');
+    try {
+      const { model } = await importSovereignModel(userId, importPath.trim(), importName.trim() || undefined);
+      setImportPath('');
+      setImportName('');
+      notify('success', 'GGUF Imported', `${model.name} registered in Sovereign Hub.`);
+      await loadSovereign();
+    } catch (err) {
+      notify('error', 'Import Failed', err instanceof Error ? err.message : 'Unknown error');
+    } finally {
+      setSovereignBusy(null);
+    }
+  }, [userId, importPath, importName, notify, loadSovereign]);
+
+  const handleStartSovereign = useCallback(async (modelId: string) => {
+    setSovereignBusy(`start:${modelId}`);
+    try {
+      await startSovereignModel(userId, modelId);
+      notify('success', 'Sovereign Engine Started', `${modelId} is active on loopback.`);
+      await loadSovereign();
+    } catch (err) {
+      notify('error', 'Engine Start Failed', err instanceof Error ? err.message : 'Unknown error');
+    } finally {
+      setSovereignBusy(null);
+    }
+  }, [userId, notify, loadSovereign]);
+
+  const handleStopSovereign = useCallback(async () => {
+    setSovereignBusy('stop');
+    try {
+      await stopSovereignEngine(userId);
+      notify('success', 'Sovereign Engine Stopped', 'Local inference worker shut down.');
+      await loadSovereign();
+    } catch (err) {
+      notify('error', 'Engine Stop Failed', err instanceof Error ? err.message : 'Unknown error');
+    } finally {
+      setSovereignBusy(null);
+    }
+  }, [userId, notify, loadSovereign]);
+
+  const handleDeleteSovereignModel = useCallback(async (modelId: string) => {
+    setSovereignBusy(`del:${modelId}`);
+    try {
+      await deleteSovereignModel(userId, modelId);
+      notify('success', 'Model Removed', `Deleted ${modelId}.`);
+      await loadSovereign();
+    } catch (err) {
+      notify('error', 'Delete Failed', err instanceof Error ? err.message : 'Unknown error');
+    } finally {
+      setSovereignBusy(null);
+    }
+  }, [userId, notify, loadSovereign]);
 
   const handleUnload = useCallback(
     async (runtime: LocalRuntimeKind, model: string) => {
@@ -258,7 +388,143 @@ export function ModelsHardwareView({ userId = DEFAULT_USER_ID, onNotify }: Model
         )}
       </Card>
 
-      {/* Section 2: Local Runtimes */}
+      {/* Section 2: Sovereign Native Engine & Self-Hosted Cloud */}
+      <Card
+        title="Sovereign Engine & Self-Hosted Cloud"
+        subtitle="Built-in NOXXIN-Native runtime (llama.cpp loopback) and optional self-hosted GPU cluster (noxxin-cloud)."
+        action={
+          <div style={{ display: 'flex', gap: 8 }}>
+            {onOpenSetupWizard && (
+              <Button variant="primary" size="sm" onClick={onOpenSetupWizard}>
+                1-Click Setup Wizard
+              </Button>
+            )}
+            <Button variant="ghost" size="sm" onClick={() => void loadSovereign()}>Refresh</Button>
+          </div>
+        }
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 10 }}>
+            <div style={{ padding: '10px 12px', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-subtle)', background: 'var(--bg-elevated)', display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <strong style={{ fontSize: 12.5, color: 'var(--text-primary)' }}>noxxin-native (Local)</strong>
+                <Badge variant={sovereignStatus?.engine.running ? 'success' : 'muted'} size="sm">
+                  {sovereignStatus?.engine.running ? 'Running' : 'Standby'}
+                </Badge>
+              </div>
+              <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                Model: {sovereignStatus?.engine.modelId ?? sovereignStatus?.engine.lastActiveModelId ?? 'None'}
+              </span>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {!sovereignStatus?.engine.binaryAvailable && (
+                  <Button size="sm" variant="secondary" isLoading={sovereignBusy === 'binary'} onClick={() => void handleInstallBinary()}>
+                    Install llama-server
+                  </Button>
+                )}
+                {sovereignStatus?.engine.running && (
+                  <Button size="sm" variant="ghost" isLoading={sovereignBusy === 'stop'} onClick={() => void handleStopSovereign()}>
+                    Stop Engine
+                  </Button>
+                )}
+              </div>
+            </div>
+
+            <div style={{ padding: '10px 12px', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-subtle)', background: 'var(--bg-elevated)', display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <strong style={{ fontSize: 12.5, color: 'var(--text-primary)' }}>noxxin-embeddings</strong>
+                <Badge variant={sovereignStatus?.embeddings.configured ? 'success' : 'muted'} size="sm">
+                  {sovereignStatus?.embeddings.configured ? 'Active' : 'Standby'}
+                </Badge>
+              </div>
+              <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                Local vector retrieval ({sovereignStatus?.embeddings.model ?? 'noxxin-embed-nomic'})
+              </span>
+            </div>
+
+            <div style={{ padding: '10px 12px', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-subtle)', background: 'var(--bg-elevated)', display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <strong style={{ fontSize: 12.5, color: 'var(--text-primary)' }}>noxxin-cloud (Self-Hosted GPU)</strong>
+                <Badge variant={sovereignStatus?.cloud.configured ? 'info' : 'muted'} size="sm">
+                  {sovereignStatus?.cloud.configured ? 'Configured' : 'Not Configured'}
+                </Badge>
+              </div>
+              <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                {sovereignStatus?.cloud.configured
+                  ? `Host: ${sovereignStatus.cloud.endpointHost} · Model: ${sovereignStatus.cloud.model}`
+                  : 'Set NOX_SOVEREIGN_CLOUD_URL to connect your own vLLM/SGLang GPU server (blocked in Local Only mode).'}
+              </span>
+            </div>
+          </div>
+
+          {sovereignStatus && sovereignStatus.installedModels.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <strong style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                Installed GGUF Models ({sovereignStatus.installedModels.length})
+              </strong>
+              {sovereignStatus.installedModels.map((m) => {
+                const isRunning = sovereignStatus.engine.running && sovereignStatus.engine.modelId === m.id;
+                return (
+                  <div key={m.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, padding: '8px 10px', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-subtle)', background: 'var(--bg-base)' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <strong style={{ fontSize: 12.5, color: 'var(--text-primary)' }}>{m.name}</strong>
+                      <Badge variant="muted" size="sm">{m.license}</Badge>
+                      {isRunning && <Badge variant="success" size="sm">Active</Badge>}
+                    </div>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      {isRunning ? (
+                        <Button size="sm" variant="secondary" isLoading={sovereignBusy === 'stop'} onClick={() => void handleStopSovereign()}>Stop</Button>
+                      ) : (
+                        <Button size="sm" variant="primary" isLoading={sovereignBusy === `start:${m.id}`} onClick={() => void handleStartSovereign(m.id)}>Start</Button>
+                      )}
+                      <Button size="sm" variant="ghost" isLoading={sovereignBusy === `del:${m.id}`} onClick={() => void handleDeleteSovereignModel(m.id)}>Delete</Button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {sovereignCatalog.length > 0 && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+              {sovereignCatalog.slice(0, 3).map((entry) => (
+                <Button
+                  key={entry.id}
+                  size="sm"
+                  variant={entry.id === sovereignRecId ? 'secondary' : 'ghost'}
+                  isLoading={sovereignBusy === `dl:${entry.id}`}
+                  onClick={() => void handleDownloadCatalogModel(entry.id)}
+                >
+                  Download {entry.name} ({entry.license})
+                </Button>
+              ))}
+            </div>
+          )}
+
+          <form onSubmit={(e) => void handleImportModel(e)} style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+            <input
+              type="text"
+              aria-label="Import local .gguf path"
+              value={importPath}
+              onChange={(e) => setImportPath(e.target.value)}
+              placeholder="Import local .gguf path (e.g. C:\models\noxxin-core-v1.gguf)"
+              style={{ flex: '1 1 280px', padding: '7px 10px', border: '1px solid var(--border-muted)', borderRadius: 'var(--radius-md)', background: 'var(--bg-panel)', color: 'var(--text-primary)', fontSize: 12 }}
+            />
+            <input
+              type="text"
+              aria-label="Custom GGUF name"
+              value={importName}
+              onChange={(e) => setImportName(e.target.value)}
+              placeholder="Display name (optional)"
+              style={{ width: 170, padding: '7px 10px', border: '1px solid var(--border-muted)', borderRadius: 'var(--radius-md)', background: 'var(--bg-panel)', color: 'var(--text-primary)', fontSize: 12 }}
+            />
+            <Button type="submit" size="sm" variant="secondary" isLoading={sovereignBusy === 'import'} isDisabled={!importPath.trim()}>
+              Import Local .gguf
+            </Button>
+          </form>
+        </div>
+      </Card>
+
+      {/* Section 3: Local Runtimes */}
       <Card
         title="Local Runtimes"
         subtitle="Ollama and llama.cpp availability, loaded models, and VRAM controls."

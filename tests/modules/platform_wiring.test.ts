@@ -73,6 +73,22 @@ describe('platform_wiring', () => {
     })).rejects.toThrow(/Unknown skill/);
   });
 
+  it('exposes sovereign engine, model hub, embeddings, cloud adapter, and dataset exporter without external API keys', async () => {
+    const platform = await createNoxPlatform();
+    const status = platform.status();
+    expect(status.modules.length).toBe(17);
+    expect(status.sovereignEngine).toBeDefined();
+    expect(status.sovereignCloud).toBeDefined();
+    expect(platform.binaryManager).toBeDefined();
+    expect(platform.modelHub).toBeDefined();
+    expect(platform.sovereignEngine).toBeDefined();
+    expect(platform.sovereignEmbeddings).toBeDefined();
+    expect(platform.sovereignCloud.id).toBe('noxxin-cloud');
+    expect(platform.datasetExporter).toBeDefined();
+    expect(JSON.stringify(status.sovereignCloud)).not.toContain('NOX_SOVEREIGN_CLOUD_KEY');
+    platform.close();
+  });
+
   function platformStatus(): boolean {
     return !!(process.env.SEARXNG_BASE_URL || process.env.BRAVE_SEARCH_API_KEY || process.env.TAVILY_API_KEY);
   }

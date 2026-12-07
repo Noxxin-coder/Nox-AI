@@ -1,6 +1,7 @@
 export {
   JobStatus,
   MediaType,
+  type StudioAdapterMode,
   type StudioJob,
   type StudioJobOptions,
   type StudioAdapter,
@@ -13,6 +14,13 @@ export {
   assertValidTransition,
 } from './types.js';
 
+export {
+  isLoopbackHost,
+  validateLoopbackWorkerUrl,
+  assertLoopbackWorkerUrl,
+  type LoopbackValidationResult,
+} from './loopback_validator.js';
+
 export { StudioJobQueue, createStudioJobQueue } from './queue.js';
 export { createStudioAdapterFactory, isAdapterConfigured, type AdapterFactoryOptions } from './adapters/index.js';
 export {
@@ -23,6 +31,11 @@ export {
   DocumentStudioAdapter,
   OpenAiCompatibleVideoAdapter,
   OpenAiCompatible3DAdapter,
+  ImageStudioAdapter as ImageWorkerAdapter,
+  VideoStudioAdapter as VideoWorkerAdapter,
+  AudioStudioAdapter as AudioWorkerAdapter,
+  Studio3DAdapter as ThreeDWorkerAdapter,
+  DocumentStudioAdapter as DocumentWorkerAdapter,
 } from './adapters/index.js';
 
 export { StudioAccessError, StudioAssetError } from './errors.js';

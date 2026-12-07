@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { SqliteDriver } from './sqlite_driver.js';
+import type { EmbeddingProviderAdapter } from './rag/embeddings.js';
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
@@ -190,12 +191,14 @@ export interface SqliteMemoryEngineOptions {
   dataDir?: string;
   embeddingModel?: string;
   embeddingDimensions?: number;
+  embeddingProvider?: EmbeddingProviderAdapter;
 }
 
 export class SqliteMemoryEngine {
   readonly driver: SqliteDriver;
   readonly embeddingModel: string;
   readonly embeddingDimensions: number;
+  private embeddingProvider: EmbeddingProviderAdapter | undefined;
   public initialized = false;
 
   constructor(options: SqliteMemoryEngineOptions = {}) {
@@ -206,6 +209,15 @@ export class SqliteMemoryEngine {
     });
     this.embeddingModel = options.embeddingModel ?? 'local-stub';
     this.embeddingDimensions = options.embeddingDimensions ?? 384;
+    this.embeddingProvider = options.embeddingProvider;
+  }
+
+  setEmbeddingProvider(provider: EmbeddingProviderAdapter | undefined): void {
+    this.embeddingProvider = provider;
+  }
+
+  hasConfiguredEmbeddings(): boolean {
+    return Boolean(this.embeddingProvider?.isConfigured());
   }
 
   open(): void {
@@ -793,18 +805,33 @@ export class SqliteMemoryEngine {
       );
     }
 
-    // Combine & score via RRF
+    // Combine & score via rank-based RRF (preserve cosine ordering on vector hits)
+    const rankedVectors = vectorRows
+      .map((row) => {
+        const vec = this._parseVector(String(row.vector_json ?? null));
+        const vScore = vec ? this._cosineSimilarity(options.vector ?? [], vec) : 0;
+        return { row, vScore };
+      })
+      .sort((a, b) => b.vScore - a.vScore);
+
     const seen = new Set<string>();
     const results: SearchResult[] = [];
 
-    const addResult = (row: Record<string, unknown>, bm25Score: number, vectorScore: number, source: 'memory' | 'chunk'): void => {
+    const addResult = (
+      row: Record<string, unknown>,
+      bm25Rank: number,
+      vectorRank: number,
+      bm25Score: number,
+      vectorScore: number,
+    ): void => {
       const id = String(row.id);
       if (seen.has(id)) return;
       seen.add(id);
 
-      const rrfScore = 1 / (60 + (bm25Score === 0 && vectorScore === 0 ? 0 : 0)) +
-        (bm25Score > 0 ? 1 / (60 + 1) : 0) +
-        (vectorScore > 0 ? 1 / (60 + 1) : 0);
+      const rrfScore =
+        (bm25Rank > 0 ? 1 / (60 + bm25Rank) : 0) +
+        (vectorRank > 0 ? 1 / (60 + vectorRank) : 0) +
+        vectorScore * 0.01;
 
       const item = this._rowToMemoryItem(row as Record<string, unknown>);
       const uncertaintyNotice = this._uncertaintyNotice(item);
@@ -820,19 +847,77 @@ export class SqliteMemoryEngine {
       });
     };
 
-    for (const row of bm25Rows) addResult(row, 1, 0, 'memory');
-    for (const row of vectorRows) {
-      const vec = this._parseVector(String(row.vector_json ?? null));
-      const vScore = vec ? this._cosineSimilarity(options.vector ?? [], vec) : 0;
-      addResult(row, 0, vScore, 'memory');
-    }
-    for (const row of chunkRows) {
-      // chunk results synthesized as memory-like results
-      addResult(row as Record<string, unknown>, 1, 0, 'chunk');
-    }
+    bm25Rows.forEach((row, idx) => addResult(row, idx + 1, 0, 1, 0));
+    rankedVectors.forEach(({ row, vScore }, idx) => addResult(row, 0, idx + 1, 0, vScore));
+    chunkRows.forEach((row, idx) => addResult(row as Record<string, unknown>, idx + 1, 0, 1, 0));
 
     results.sort((a, b) => b.score - a.score);
     return results.slice(offset, offset + limit);
+  }
+
+  async addMemoryWithEmbedding(options: AddMemoryOptions): Promise<AddMemoryResult>;
+  async addMemoryWithEmbedding(
+    userId: string,
+    options: Omit<AddMemoryOptions, 'userId'> & { category?: string },
+  ): Promise<AddMemoryResult>;
+  async addMemoryWithEmbedding(
+    optionsOrUserId: AddMemoryOptions | string,
+    maybeOptions?: Omit<AddMemoryOptions, 'userId'> & { category?: string },
+  ): Promise<AddMemoryResult> {
+    const options: AddMemoryOptions = typeof optionsOrUserId === 'string'
+      ? {
+          ...(maybeOptions as Omit<AddMemoryOptions, 'userId'>),
+          userId: optionsOrUserId,
+          kind: maybeOptions?.kind ?? maybeOptions?.category ?? 'semantic',
+        }
+      : optionsOrUserId;
+    let vector = options.vector ?? null;
+    if (!vector && this.embeddingProvider?.isConfigured()) {
+      try {
+        const vectors = await this.embeddingProvider.embed([options.content.trim()]);
+        if (vectors[0] && vectors[0].length > 0) {
+          vector = vectors[0];
+        }
+      } catch {
+        // Non-fatal: store memory even if embedding worker is offline
+      }
+    }
+    return this.addMemory({
+      ...options,
+      vector,
+      embeddingModel: options.embeddingModel ?? this.embeddingProvider?.id ?? this.embeddingModel,
+      embeddingDimensions: vector ? vector.length : options.embeddingDimensions,
+    });
+  }
+
+  async semanticSearch(options: SearchOptions): Promise<SearchResult[]>;
+  async semanticSearch(userId: string, query: string, limit?: number): Promise<SearchResult[]>;
+  async semanticSearch(
+    optionsOrUserId: SearchOptions | string,
+    maybeQuery?: string,
+    maybeLimit?: number,
+  ): Promise<SearchResult[]> {
+    const options: SearchOptions = typeof optionsOrUserId === 'string'
+      ? {
+          userId: optionsOrUserId,
+          query: maybeQuery ?? '',
+          ...(maybeLimit !== undefined ? { limit: maybeLimit } : {}),
+        }
+      : optionsOrUserId;
+    let vector = options.vector ?? null;
+    let includeVector = options.includeVector ?? false;
+    if (!vector && options.query.trim() && this.embeddingProvider?.isConfigured()) {
+      try {
+        const vectors = await this.embeddingProvider.embed([options.query.trim()]);
+        if (vectors[0] && vectors[0].length > 0) {
+          vector = vectors[0];
+          includeVector = true;
+        }
+      } catch {
+        // Non-fatal fallback to BM25
+      }
+    }
+    return this.search({ ...options, vector, includeVector });
   }
 
   private _uncertaintyNotice(item: MemoryItem): string | null {

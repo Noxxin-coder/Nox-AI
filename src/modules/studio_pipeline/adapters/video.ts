@@ -1,6 +1,15 @@
 import { ProviderNotConfiguredError } from '../types.js';
-import type { StudioAdapter, StudioJob, AdapterLicenseInfo, StudioAdapterRunOptions } from '../types.js';
+import type { StudioAdapter, StudioAdapterMode, StudioJob, AdapterLicenseInfo, StudioAdapterRunOptions } from '../types.js';
 import { safeBinaryFetch } from '../safe_binary_fetch.js';
+import { assertLoopbackWorkerUrl } from '../loopback_validator.js';
+
+export interface VideoWorkerOptions {
+  readonly localUrl?: string;
+  readonly provider?: string;
+  readonly baseUrl?: string;
+  readonly model?: string;
+  readonly apiKey?: string;
+}
 
 export class OpenAiCompatibleVideoAdapter implements StudioAdapter {
   readonly mediaType = 'video' as const;
@@ -13,27 +22,90 @@ export class OpenAiCompatibleVideoAdapter implements StudioAdapter {
     attributionRequired: true,
     modelName: 'video-model',
   };
+  private readonly explicitLocalUrl?: string;
+  private readonly explicitProvider?: string;
+  private readonly explicitBaseUrl?: string;
+  private readonly explicitModel?: string;
+  private readonly explicitApiKey?: string;
+
+  constructor(options: VideoWorkerOptions = {}) {
+    if (options.localUrl?.trim()) {
+      this.explicitLocalUrl = assertLoopbackWorkerUrl(options.localUrl.trim(), 'localUrl');
+    }
+    this.explicitProvider = options.provider?.trim();
+    this.explicitBaseUrl = options.baseUrl?.trim();
+    this.explicitModel = options.model?.trim();
+    this.explicitApiKey = options.apiKey?.trim();
+  }
 
   private readEnv(key: string): string | undefined {
     return typeof process === 'object' && process.env ? process.env[key] : undefined;
   }
 
+  private get localWorkerUrl(): string | undefined {
+    if (this.explicitLocalUrl) return this.explicitLocalUrl;
+    const raw = this.readEnv('NOX_VIDEO_LOCAL_URL');
+    return raw?.trim() ? assertLoopbackWorkerUrl(raw.trim(), 'NOX_VIDEO_LOCAL_URL') : undefined;
+  }
+
+  private resolveCloudConfig(): { baseUrl?: string; model?: string; apiKey?: string } {
+    const provider = this.explicitProvider || this.readEnv('NOX_STUDIO_VIDEO_PROVIDER');
+    const apiKey = this.explicitApiKey || this.readEnv('NOX_VIDEO_API_KEY') || (provider ? this.readEnv('OPENAI_API_KEY') : undefined);
+    const baseUrl = this.explicitBaseUrl || this.readEnv('NOX_VIDEO_BASE_URL') || (provider === 'openai' ? 'https://api.openai.com' : undefined);
+    const model = this.explicitModel || this.readEnv('NOX_VIDEO_MODEL') || (provider === 'openai' ? 'sora-1' : undefined);
+    return { baseUrl, model, apiKey };
+  }
+
+  get mode(): StudioAdapterMode {
+    if (this.localWorkerUrl) {
+      return 'sovereign_local';
+    }
+    const cloud = this.resolveCloudConfig();
+    if (cloud.baseUrl && cloud.model && cloud.apiKey) {
+      return 'cloud_api';
+    }
+    return 'not_running';
+  }
+
   get configured(): boolean {
-    return !!(this.readEnv('NOX_VIDEO_BASE_URL') && this.readEnv('NOX_VIDEO_MODEL') && this.readEnv('NOX_VIDEO_API_KEY'));
+    return this.mode !== 'not_running';
   }
 
   async generate(
     job: StudioJob,
     options?: StudioAdapterRunOptions,
   ): Promise<{ content: string | Uint8Array; mimeType?: string; cost?: number; license?: string }> {
-    const baseUrl = this.readEnv('NOX_VIDEO_BASE_URL');
-    const model = this.readEnv('NOX_VIDEO_MODEL');
-    const apiKey = this.readEnv('NOX_VIDEO_API_KEY');
+    const localUrl = this.localWorkerUrl;
+    if (localUrl) {
+      assertLoopbackWorkerUrl(localUrl);
+      if (options?.abortSignal?.aborted) throw new Error('Video generation aborted.');
+      const fetchFn = options?.fetch ?? fetch;
+      const response = await fetchFn(`${localUrl}/v1/videos/generations`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: 'sd-server-video', prompt: job.prompt, duration: job.parameters?.duration ?? 4 }),
+        signal: options?.abortSignal,
+      });
+      if (!response.ok) {
+        throw new Error(`Local sd-server video worker failed: ${response.status} ${await response.text()}`);
+      }
+      const data = (await response.json()) as { b64_json?: string; data?: Array<{ b64_json?: string }> };
+      const b64 = data.b64_json ?? data.data?.[0]?.b64_json;
+      if (!b64) throw new Error('No base64 video data returned by local sd-server worker.');
+      return {
+        content: new Uint8Array(Buffer.from(b64, 'base64')),
+        mimeType: 'video/mp4',
+        cost: 0,
+        license: 'MIT (Sovereign Local)',
+      };
+    }
 
-    if (!this.configured || !baseUrl || !model || !apiKey) {
+    const { baseUrl, model, apiKey } = this.resolveCloudConfig();
+
+    if (!baseUrl || !model || !apiKey) {
       throw new ProviderNotConfiguredError(
         'video',
-        'Set environment variables NOX_VIDEO_BASE_URL, NOX_VIDEO_MODEL, and NOX_VIDEO_API_KEY to enable video generation.'
+        'Set NOX_VIDEO_LOCAL_URL (loopback sd-server) for sovereign local mode, or NOX_VIDEO_BASE_URL, NOX_VIDEO_MODEL, and NOX_VIDEO_API_KEY for cloud.',
       );
     }
 

@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { DesktopSettings, Theme, OperatingMode } from './lib/tauriBridge';
 import { getSettings, getSidecarStatus, restartSidecar, saveSettings } from './lib/tauriBridge';
-import { getFinOpsSummary, getHardwareProfile } from './lib/modelsApi';
+import { getFinOpsSummary, getHardwareProfile, getSovereignOnboarding, type SovereignOnboardingState } from './lib/modelsApi';
 import Rail from './components/Rail';
 import StatusBar from './components/StatusBar';
 import CommandHome, { type CommandView } from './components/CommandHome';
@@ -16,6 +16,7 @@ import { TopBar } from './components/TopBar';
 import { ContextSidebar } from './components/ContextSidebar';
 import { SplitWorkspace, InspectorPane } from './components/SplitWorkspace';
 import { CommandPalette } from './components/CommandPalette';
+import { SovereignOnboardingModal } from './components/SovereignOnboardingModal';
 import { useGlobalShortcuts } from './hooks/useGlobalShortcuts';
 import { createWorkspaceStore, type WorkspaceStore, type WorkspaceCommand } from './state/workspaceStore';
 import { ToastStack } from './components/ui/ToastStack';
@@ -48,6 +49,9 @@ function App(): React.ReactElement {
   const [refreshKey, setRefreshKey] = useState(0);
   const [hardwareSummary, setHardwareSummary] = useState<string | undefined>(undefined);
   const [todaySpendUsd, setTodaySpendUsd] = useState<number | undefined>(undefined);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [onboardingState, setOnboardingState] = useState<SovereignOnboardingState | null>(null);
+  const onboardingCheckedRef = useRef(false);
 
   // Apply theme immediately on mount to prevent flash
   useEffect(() => {
@@ -98,6 +102,21 @@ function App(): React.ReactElement {
             if (finopsRes.status === 'fulfilled') {
               setTodaySpendUsd(finopsRes.value.todayUsd);
             }
+            if (!onboardingCheckedRef.current) {
+              onboardingCheckedRef.current = true;
+              try {
+                const ob = await getSovereignOnboarding('desktop-user');
+                if (!cancelled && ob) {
+                  setOnboardingState(ob);
+                  const skipped = typeof window !== 'undefined' && window.localStorage?.getItem('noxxin.onboarding.skipped') === '1';
+                  if (ob?.needsSetup && !skipped) {
+                    setOnboardingOpen(true);
+                  }
+                }
+              } catch {
+                // Non-fatal in unit tests / early boot
+              }
+            }
           }
         } catch {
           // Non-fatal in offline/test environments
@@ -147,6 +166,25 @@ function App(): React.ReactElement {
     setActiveHub('command');
     setCommandView('models');
     setSettingsOpen(false);
+  }, []);
+
+  const handleOpenSetupWizard = useCallback(() => {
+    try {
+      window.localStorage?.removeItem('noxxin.onboarding.skipped');
+    } catch { /* ignore */ }
+    setOnboardingOpen(true);
+  }, []);
+
+  const handleSkipOnboarding = useCallback(() => {
+    try {
+      window.localStorage?.setItem('noxxin.onboarding.skipped', '1');
+    } catch { /* ignore */ }
+    setOnboardingOpen(false);
+  }, []);
+
+  const handleCompletedOnboarding = useCallback(() => {
+    setOnboardingOpen(false);
+    setRefreshKey((k) => k + 1);
   }, []);
 
   const handleOperatingModeChange = useCallback((mode: OperatingMode) => {
@@ -317,6 +355,15 @@ function App(): React.ReactElement {
       keywords: ['finops', 'budget', 'cost', 'spend', 'usd'],
       execute: () => { handleOpenModels(); setCommandPaletteOpen(false); },
     },
+    {
+      id: 'action:sovereign-setup',
+      label: '1-Click Sovereign Setup Wizard',
+      description: 'Download & start NOXXIN-Core locally or import a custom .gguf model',
+      category: 'Actions',
+      shortcut: undefined,
+      keywords: ['sovereign', 'setup', 'gguf', 'wizard', 'local', 'model'],
+      execute: () => { handleOpenSetupWizard(); setCommandPaletteOpen(false); },
+    },
   ];
 
   useGlobalShortcuts([
@@ -346,7 +393,7 @@ function App(): React.ReactElement {
     }
     switch (activeHub) {
       case 'command':
-        return <CommandHome settings={settings} view={commandView} onViewChange={setCommandView} refreshKey={refreshKey} />;
+        return <CommandHome settings={settings} view={commandView} onViewChange={setCommandView} onOpenSetupWizard={handleOpenSetupWizard} refreshKey={refreshKey} />;
       case 'workspaces':
         return <WorkspacesPrimeView operatingMode={settings.operatingMode} />;
       case 'research':
@@ -448,6 +495,13 @@ function App(): React.ReactElement {
         isOpen={commandPaletteOpen}
         onClose={handleCloseCommandPalette}
         commands={commands}
+      />
+
+      <SovereignOnboardingModal
+        isOpen={onboardingOpen}
+        initialState={onboardingState}
+        onCompleted={handleCompletedOnboarding}
+        onSkip={handleSkipOnboarding}
       />
 
       <ToastStack position="top-right" maxToasts={5} />

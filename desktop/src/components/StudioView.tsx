@@ -5,7 +5,7 @@
  * when previewing HTML documents (strictly avoids raw DOM HTML injection).
  */
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   cancelStudioJob,
   createStudioJob,
@@ -30,6 +30,21 @@ const DEFAULT_USER_ID = 'desktop-user';
 export interface StudioViewProps {
   userId?: string;
   onNotify?: (toast: { type: ToastType; title: string; message?: string }) => void;
+}
+
+function adapterModeBadge(ad: StudioAdapterStatus): { label: string; variant: BadgeVariant } {
+  const mode = ad.mode ?? (ad.configured ? 'cloud_api' : 'not_running');
+  switch (mode) {
+    case 'offline_native':
+      return { label: 'Offline Native', variant: 'success' };
+    case 'sovereign_local':
+      return { label: 'Sovereign Local', variant: 'success' };
+    case 'cloud_api':
+      return { label: 'Cloud API', variant: 'info' };
+    case 'not_running':
+    default:
+      return { label: 'Not Running', variant: 'muted' };
+  }
 }
 
 function jobStatusVariant(status: StudioJobRecord['status']): BadgeVariant {
@@ -59,6 +74,14 @@ export function StudioView({ userId = DEFAULT_USER_ID, onNotify }: StudioViewPro
 
   const [previewJobId, setPreviewJobId] = useState<string | null>(null);
   const [previewText, setPreviewText] = useState<string | null>(null);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -68,12 +91,14 @@ export function StudioView({ userId = DEFAULT_USER_ID, onNotify }: StudioViewPro
         listStudioAdapters(userId),
         listStudioJobs(userId),
       ]);
+      if (!isMountedRef.current) return;
       setAdapters(adRes.adapters);
       setJobs(jobRes.jobs);
     } catch (err) {
+      if (!isMountedRef.current) return;
       setError({ message: err instanceof Error ? err.message : 'Failed to load Studio workspace.' });
     } finally {
-      setLoading(false);
+      if (isMountedRef.current) setLoading(false);
     }
   }, [userId]);
 
@@ -154,7 +179,9 @@ export function StudioView({ userId = DEFAULT_USER_ID, onNotify }: StudioViewPro
         <>
           <Card title="Media Adapters">
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(175px, 1fr))', gap: 10 }}>
-              {adapters.map((ad) => (
+              {adapters.map((ad) => {
+                const badge = adapterModeBadge(ad);
+                return (
                 <div
                   key={ad.mediaType}
                   style={{
@@ -171,15 +198,21 @@ export function StudioView({ userId = DEFAULT_USER_ID, onNotify }: StudioViewPro
                     <strong style={{ fontSize: 13, textTransform: 'uppercase', color: 'var(--text-primary)' }}>
                       {ad.mediaType}
                     </strong>
-                    <Badge variant={ad.configured ? 'success' : 'muted'} size="sm">
-                      {ad.configured ? 'Ready' : 'Unconfigured'}
+                    <Badge variant={badge.variant} size="sm">
+                      {badge.label}
                     </Badge>
                   </div>
                   <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
                     License: {ad.licenseInfo?.name ?? 'Local'}
                   </div>
+                  {badge.label === 'Not Running' && (
+                    <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                      Setup hint: Configure local {ad.mediaType} worker or provider key in Settings.
+                    </div>
+                  )}
                 </div>
-              ))}
+                );
+              })}
             </div>
           </Card>
 

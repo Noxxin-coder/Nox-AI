@@ -35,6 +35,17 @@ export { NoxAiOpenAiAdapter, type NoxAiAdapterOptions } from './nox_adapter.js';
 export { GeminiProviderAdapter, type GeminiAdapterOptions } from './gemini_adapter.js';
 export { AnthropicProviderAdapter, type AnthropicAdapterOptions } from './anthropic_adapter.js';
 export {
+  SovereignCloudAdapter,
+  validateSovereignCloudUrl,
+  type SovereignCloudAdapterOptions,
+  type SovereignCloudStatus,
+} from './sovereign_cloud_adapter.js';
+export {
+  NOXXIN_SYSTEM_IDENTITY,
+  applyNoxxinIdentity,
+  type ApplyNoxxinIdentityOptions,
+} from './noxxin_identity.js';
+export {
   CircuitBreakerImpl,
   isTransientStatus,
   TransientProviderError,

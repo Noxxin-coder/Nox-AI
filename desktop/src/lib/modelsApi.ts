@@ -131,7 +131,7 @@ function invalidateCredentials(): void {
 
 async function fetchModels<T>(
   path: string,
-  opts: { method?: string; userId?: string; body?: unknown; params?: Record<string, string> } = {},
+  opts: { method?: string; userId?: string; body?: unknown; params?: Record<string, string>; timeoutMs?: number } = {},
 ): Promise<T> {
   const { baseUrl, sessionToken } = await getCredentials();
   const url = new URL(`${baseUrl}${path}`);
@@ -152,7 +152,7 @@ async function fetchModels<T>(
           ...(opts.body ? { 'Content-Type': 'application/json' } : {}),
         },
         body: opts.body ? JSON.stringify(opts.body) : undefined,
-        signal: AbortSignal.timeout(15000),
+        signal: AbortSignal.timeout(opts.timeoutMs ?? 15000),
       });
 
       if (response.status === 401) {
@@ -249,5 +249,178 @@ export async function setFinOpsBudget(
     method: 'PUT',
     userId,
     body: { dailyUsdLimit, monthlyUsdLimit },
+  });
+}
+
+// ── Sovereign Local AI, Model Hub & Self-Hosted Cloud ─────────────────────────
+
+export type BinaryKind = 'llama-server' | 'whisper-cli' | 'piper' | 'sd-server' | 'blender';
+
+export interface SovereignEngineStatus {
+  running: boolean;
+  modelId: string | null;
+  port: number | null;
+  baseUrl: string | null;
+  pid: number | null;
+  binaryAvailable: boolean;
+  lastActiveModelId: string | null;
+  error: string | null;
+}
+
+export interface SovereignOnboardingState {
+  needsSetup: boolean;
+  hasBinary: boolean;
+  installedModelCount: number;
+  activeModelId: string | null;
+  lastActiveModelId: string | null;
+  recommendedCatalogId: string;
+  recommendedModelName: string;
+  recommendedSizeBytes: number;
+  hardwareSummary: string;
+}
+
+export interface SovereignCatalogEntry {
+  id: string;
+  name: string;
+  repo: string;
+  filename: string;
+  downloadUrl: string;
+  license: 'Apache-2.0' | 'MIT';
+  commercialAllowed: true;
+  sizeBytes: number;
+  minRamMb: number;
+  minVramMb: number;
+  quantization: string;
+  roles: string[];
+  description: string;
+}
+
+export interface InstalledModelRecord {
+  id: string;
+  name: string;
+  filename: string;
+  filePath: string;
+  sizeBytes: number;
+  sha256: string;
+  license: string;
+  role: string;
+  source: 'hub' | 'imported';
+  installedAt: string;
+}
+
+export interface SovereignBinaryStatus {
+  kind: BinaryKind;
+  displayName: string;
+  found: boolean;
+  path: string | null;
+  source: 'env' | 'managed' | 'path' | 'missing';
+  license: string;
+  homepage: string;
+  downloadAvailable: boolean;
+}
+
+export interface SovereignCloudStatus {
+  configured: boolean;
+  model: string;
+  endpointHost: string | null;
+}
+
+export interface SovereignStatusResponse {
+  engine: SovereignEngineStatus;
+  binaries: Record<BinaryKind, SovereignBinaryStatus>;
+  embeddings: { id: string; model: string; configured: boolean };
+  cloud: SovereignCloudStatus;
+  installedModels: InstalledModelRecord[];
+}
+
+export async function getSovereignStatus(userId: string): Promise<SovereignStatusResponse> {
+  return fetchModels<SovereignStatusResponse>('/api/v1/sovereign/status', { userId });
+}
+
+export async function getSovereignOnboarding(userId: string): Promise<SovereignOnboardingState> {
+  return fetchModels<SovereignOnboardingState>('/api/v1/sovereign/onboarding', { userId });
+}
+
+export async function runSovereignSetup(
+  userId: string,
+  catalogId?: string,
+): Promise<{ ok: boolean; modelId?: string; status?: SovereignEngineStatus; errorCode?: string; message: string }> {
+  return fetchModels('/api/v1/sovereign/setup', {
+    method: 'POST',
+    userId,
+    body: catalogId ? { catalogId } : {},
+    timeoutMs: 300_000,
+  });
+}
+
+export async function getSovereignCatalog(
+  userId: string,
+): Promise<{ models: SovereignCatalogEntry[]; recommendationId: string }> {
+  return fetchModels('/api/v1/sovereign/catalog', { userId });
+}
+
+export async function downloadSovereignModel(
+  userId: string,
+  catalogId: string,
+): Promise<{ model: InstalledModelRecord }> {
+  return fetchModels('/api/v1/sovereign/models/download', {
+    method: 'POST',
+    userId,
+    body: { catalogId },
+    timeoutMs: 300_000,
+  });
+}
+
+export async function importSovereignModel(
+  userId: string,
+  path: string,
+  name?: string,
+): Promise<{ model: InstalledModelRecord }> {
+  return fetchModels('/api/v1/sovereign/models/import', {
+    method: 'POST',
+    userId,
+    body: { path, ...(name ? { name } : {}) },
+    timeoutMs: 300_000,
+  });
+}
+
+export async function startSovereignModel(
+  userId: string,
+  modelId: string,
+): Promise<{ status: SovereignEngineStatus }> {
+  return fetchModels('/api/v1/sovereign/models/start', {
+    method: 'POST',
+    userId,
+    body: { modelId },
+  });
+}
+
+export async function stopSovereignEngine(userId: string): Promise<{ status: SovereignEngineStatus }> {
+  return fetchModels('/api/v1/sovereign/models/stop', {
+    method: 'POST',
+    userId,
+    body: {},
+  });
+}
+
+export async function deleteSovereignModel(
+  userId: string,
+  modelId: string,
+): Promise<{ deleted: boolean; modelId: string }> {
+  return fetchModels(`/api/v1/sovereign/models/${encodeURIComponent(modelId)}`, {
+    method: 'DELETE',
+    userId,
+  });
+}
+
+export async function downloadSovereignBinary(
+  userId: string,
+  kind: BinaryKind,
+): Promise<{ result: { kind: BinaryKind; path: string; sha256: string; bytes: number } }> {
+  return fetchModels('/api/v1/sovereign/binaries/download', {
+    method: 'POST',
+    userId,
+    body: { kind },
+    timeoutMs: 300_000,
   });
 }

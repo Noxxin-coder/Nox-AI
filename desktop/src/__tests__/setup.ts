@@ -1,6 +1,38 @@
 import '@testing-library/jest-dom';
 import { beforeAll, afterAll, vi } from 'vitest';
 
+// ── Web Storage fallback for Node 25/26+ happy-dom environments ───────────────
+// Recent Node builds expose an undefined `localStorage` getter unless
+// `--localstorage-file` is passed, which can shadow happy-dom's storage.
+if (
+  typeof window !== 'undefined' &&
+  (!window.localStorage || typeof window.localStorage.getItem !== 'function' || typeof window.localStorage.clear !== 'function')
+) {
+  const store = new Map<string, string>();
+  const memoryStorage: Storage = {
+    get length() {
+      return store.size;
+    },
+    clear() {
+      store.clear();
+    },
+    getItem(key: string) {
+      return store.has(key) ? (store.get(key) ?? null) : null;
+    },
+    key(index: number) {
+      return Array.from(store.keys())[index] ?? null;
+    },
+    removeItem(key: string) {
+      store.delete(key);
+    },
+    setItem(key: string, value: string) {
+      store.set(String(key), String(value));
+    },
+  };
+  Object.defineProperty(window, 'localStorage', { configurable: true, writable: true, value: memoryStorage });
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, writable: true, value: memoryStorage });
+}
+
 // ── Mock the entire Tauri IPC layer ────────────────────────────────────────────
 // Tests must NOT invoke real native Tauri commands; use typed mocks instead.
 

@@ -4,6 +4,45 @@ All notable changes to Nox AI are documented in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 semantic versioning.
 
+## [2.1.0] - 2026-12-07 — Sovereign Edition
+
+Zero-API-Key local Sovereign AI, standalone bundled-Node Windows/Linux/macOS
+installers, local GGUF inference & embeddings, Sovereign Multimodal Studio,
+Model Factory ChatML exporter, and hardened multi-OS CI release pipeline.
+
+### Added
+- **Phase M13 — Binary Manager, Model Hub & Sovereign Engine**: Automatic
+  discovery/checksum-verified installation of `llama-server`, `whisper-cli`,
+  `piper`, `sd-server`, and `blender`; Apache-2.0 / MIT GGUF catalog + custom
+  `.gguf` validation/import (`isGgufMagicValid`); managed loopback engine
+  start/stop/auto-resume; `NOXXIN-Core` system identity injection.
+- **Phase M14 — Sovereign Onboarding Wizard & Embeddings**: First-run 1-Click
+  Sovereign Setup Wizard (`SovereignOnboardingModal.tsx`), local vector
+  embeddings (`SovereignEmbeddings`) fused with BM25 FTS5 RRF search in
+  `SqliteMemoryEngine`, and self-hosted `noxxin-cloud` GPU adapter (fail-closed
+  in `local` privacy mode).
+- **Phase M15 — Sovereign Studio Workers**: Loopback-validated local workers in
+  `studio_pipeline/` (`assertLoopbackWorkerUrl`), OpenAI-compatible & local
+  `/sdapi/v1/txt2img` / `/v1/3d/generate` support, honest `Offline Native` /
+  `Sovereign Local` / `Cloud API` / `Not Running` Studio badges with setup hints.
+- **Phase M16 — Model Factory & Standalone `.exe` Packaging**: Consent-gated,
+  secret/PII-scrubbing ChatML `.jsonl` exporter (`dataset_exporter.ts`),
+  Python training/eval scripts (`training/`), `--bundle-node` resource staging
+  (`bundledNode: true` + `runtime/node[.exe]`), silent Windows sidecar spawn
+  (`CREATE_NO_WINDOW`), and tag-triggered GitHub Release publishing.
+
+### Fixed
+- Aligned Rust Tauri IPC structs (`sidecar.rs`, `config.rs`, `hardware.rs`,
+  `diagnostics.rs`) with `camelCase` JSON matching `src/server.ts` `/readyz` and
+  `desktop/src/lib/tauriBridge.ts`, added `tauriVersion` to `get_app_info`, and
+  moved `export_diagnostics` onto Tauri's blocking pool (`#[tauri::command(async)]`).
+- Hardened `diagnostics.rs` and `logging.rs` secret redaction for multi-token
+  `Bearer`, bare `sk-`/`AIza` keys, and JSON `"key":"value"` entries.
+- Hardened `.github/workflows/desktop-release.yml` with `projectPath: desktop`
+  and `APPIMAGE_EXTRACT_AND_RUN=1` alongside OS-specific `--bundles`.
+
+---
+
 ## [2.0.0] - 2026-12-02
 
 NOXXIN v2.0 Desktop Ecosystem release: 7 fully live Primary Hubs, local-first AI

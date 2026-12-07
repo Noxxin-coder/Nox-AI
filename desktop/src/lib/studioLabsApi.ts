@@ -6,9 +6,12 @@ import { getActiveSidecarCredentials, sidecarRequestJson } from './sidecarFetch'
 
 export type MediaType = 'image' | 'video' | 'audio' | '3d' | 'document';
 
+export type StudioAdapterMode = 'offline_native' | 'sovereign_local' | 'cloud_api' | 'not_running';
+
 export interface StudioAdapterStatus {
   mediaType: MediaType;
   configured: boolean;
+  mode?: StudioAdapterMode;
   licenseInfo?: { name?: string; commercialSafe?: boolean };
   estimatedCostPerUnit?: number;
 }
@@ -83,9 +86,38 @@ export async function listStudioJobs(userId: string): Promise<{ jobs: StudioJobR
 
 export async function createStudioJob(
   userId: string,
-  input: { prompt: string; mediaType: MediaType; parameters?: Record<string, unknown> },
+  input: {
+    prompt: string;
+    mediaType: MediaType;
+    parameters?: Record<string, unknown>;
+    privacyMode?: 'local' | 'hybrid' | 'cloud';
+  },
 ): Promise<{ job: StudioJobRecord }> {
   return sidecarRequestJson('/api/v1/studio/jobs', { method: 'POST', userId, body: input });
+}
+
+export interface ExportDatasetResult {
+  format: 'chatml-jsonl';
+  recordCount: number;
+  redactedCount: number;
+  exportedAt: string;
+  jsonl: string;
+}
+
+export async function exportTrainingDataset(
+  userId: string,
+  input: {
+    consentConfirmed: boolean;
+    maxRecords?: number;
+    includeConversations?: boolean;
+    includeEvalCases?: boolean;
+  },
+): Promise<ExportDatasetResult> {
+  return sidecarRequestJson('/api/v1/labs/dataset/export', {
+    method: 'POST',
+    userId,
+    body: input,
+  });
 }
 
 export async function cancelStudioJob(userId: string, jobId: string): Promise<{ cancelled: boolean; jobId: string }> {

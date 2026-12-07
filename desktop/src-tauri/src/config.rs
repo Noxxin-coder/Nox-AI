@@ -3,12 +3,16 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DesktopSettings {
     pub theme: String,
+    #[serde(alias = "operating_mode")]
     pub operating_mode: String,
+    #[serde(alias = "launch_on_startup")]
     pub launch_on_startup: bool,
+    #[serde(alias = "minimize_to_tray")]
     pub minimize_to_tray: bool,
-    #[serde(default = "default_release_channel")]
+    #[serde(default = "default_release_channel", alias = "release_channel")]
     pub release_channel: String,
 }
 
@@ -101,6 +105,7 @@ mod tests {
             operating_mode: "hybrid".into(),
             launch_on_startup: true,
             minimize_to_tray: false,
+            release_channel: default_release_channel(),
         };
         store.save(&original).expect("save should succeed");
         let reloaded = store.load().expect("reload should succeed");
@@ -121,5 +126,19 @@ mod tests {
         let result = store.load();
         assert!(result.is_err(), "corrupt config should error, not panic");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn accepts_camelcase_and_legacy_snakecase_settings() {
+        let camel = r#"{"theme":"dark","operatingMode":"hybrid","launchOnStartup":true,"minimizeToTray":false}"#;
+        let parsed_camel: DesktopSettings = serde_json::from_str(camel).expect("camelCase should deserialize");
+        assert_eq!(parsed_camel.operating_mode, "hybrid");
+        assert_eq!(parsed_camel.release_channel, "stable");
+
+        let serialized = serde_json::to_value(&parsed_camel).unwrap();
+        assert_eq!(serialized["operatingMode"], "hybrid");
+        assert_eq!(serialized["launchOnStartup"], true);
+        assert_eq!(serialized["minimizeToTray"], false);
+        assert_eq!(serialized["releaseChannel"], "stable");
     }
 }

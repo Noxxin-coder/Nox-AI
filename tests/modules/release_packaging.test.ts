@@ -117,6 +117,20 @@ describe('Release Packaging Verification', () => {
       checkForbidden(targetDir);
     });
 
+    it('stages portable Node runtime cleanly when --bundle-node is passed', () => {
+      execSync('node scripts/stage-desktop-resources.cjs --bundle-node', { cwd: ROOT, stdio: 'pipe' });
+
+      const targetDir = join(ROOT, 'desktop', 'src-tauri', 'resources', 'sidecar');
+      const exeName = process.platform === 'win32' ? 'node.exe' : 'node';
+      const bundledNode = join(targetDir, 'runtime', exeName);
+      expect(existsSync(bundledNode)).toBe(true);
+
+      const manifest = JSON.parse(readFileSync(join(targetDir, 'sidecar-manifest.json'), 'utf8'));
+      expect(manifest.appVersion).toBe('2.1.0');
+      expect(manifest.bundledNode).toBe(true);
+      expect(manifest.bundledNodeRuntime).toBe(`runtime/${exeName}`);
+    });
+
     it('stages all 10 skill manifests', () => {
       const targetSkills = join(ROOT, 'desktop', 'src-tauri', 'resources', 'sidecar', 'skills');
       let count = 0;
@@ -143,22 +157,23 @@ describe('Release Packaging Verification', () => {
 
     it('has correct product metadata', () => {
       expect(tauriConf.productName).toBe('NOXXIN AI');
-      expect(tauriConf.version).toBe('2.0.0');
+      expect(tauriConf.version).toBe('2.1.0');
       expect(tauriConf.identifier).toBe('com.noxxin.ai');
+      expect(tauriConf.tauri).toBeUndefined();
     });
 
     it('configures NSIS and MSI targets for Windows', () => {
-      expect(tauriConf.tauri.bundle.targets).toContain('nsis');
-      expect(tauriConf.tauri.bundle.targets).toContain('msi');
-      expect(tauriConf.tauri.bundle.windows?.nsis?.installMode).toBe('currentUser');
+      expect(tauriConf.bundle.targets).toContain('nsis');
+      expect(tauriConf.bundle.targets).toContain('msi');
+      expect(tauriConf.bundle.windows?.nsis?.installMode).toBe('currentUser');
     });
 
     it('bundles sidecar resources', () => {
-      expect(tauriConf.tauri.bundle.resources).toContain('resources/sidecar/**/*');
+      expect(tauriConf.bundle.resources).toContain('resources/sidecar/**/*');
     });
 
     it('references all generated icons', () => {
-      const icons = tauriConf.tauri.bundle.icon;
+      const icons = tauriConf.bundle.icon;
       expect(icons).toContain('icons/32x32.png');
       expect(icons).toContain('icons/128x128.png');
       expect(icons).toContain('icons/128x128@2x.png');
@@ -166,7 +181,7 @@ describe('Release Packaging Verification', () => {
     });
 
     it('preserves strict CSP (no wildcards, no unsafe-eval, unsafe-inline only for style-src)', () => {
-      const csp = tauriConf.tauri.security.csp;
+      const csp = tauriConf.app.security.csp;
       expect(csp).toContain("default-src 'self'");
       expect(csp).toContain("connect-src 'self' http://127.0.0.1:*");
       expect(csp).not.toContain("'unsafe-eval'");
@@ -177,9 +192,9 @@ describe('Release Packaging Verification', () => {
     });
 
     it('has publisher and category metadata', () => {
-      expect(tauriConf.tauri.bundle.publisher).toBe('NOXXIN CREATIVES');
-      expect(tauriConf.tauri.bundle.category).toBe('DeveloperTool');
-      expect(tauriConf.tauri.bundle.shortDescription).toContain('Local-First AI');
+      expect(tauriConf.bundle.publisher).toBe('NOXXIN CREATIVES');
+      expect(tauriConf.bundle.category).toBe('DeveloperTool');
+      expect(tauriConf.bundle.shortDescription).toContain('Local-First AI');
     });
   });
 
@@ -195,9 +210,32 @@ describe('Release Packaging Verification', () => {
       expect(workflow.length).toBeGreaterThan(0);
     });
 
-    it('enforces least-privilege permissions', () => {
+    it('enforces least-privilege permissions and write-only release upload separation', () => {
       expect(workflow).toContain('permissions:');
       expect(workflow).toContain('contents: read');
+      expect(workflow).toContain('contents: write');
+      expect(workflow).toContain('desktop:stage:standalone');
+      expect(workflow).toContain('--bundles');
+      expect(workflow).toContain('nsis,msi');
+      expect(workflow).toContain('deb,appimage');
+      expect(workflow).toContain('dmg');
+    });
+
+    it('sidecar.rs prefers bundled runtime Node before system node and uses camelCase IPC', () => {
+      const sidecarRs = readFileSync(join(ROOT, 'desktop', 'src-tauri', 'src', 'sidecar.rs'), 'utf8');
+      expect(sidecarRs).toContain('resolve_node_executable');
+      expect(sidecarRs).toContain('runtime');
+      expect(sidecarRs).toContain('CREATE_NO_WINDOW');
+      expect(sidecarRs).toContain('rename_all = "camelCase"');
+      for (const rsName of ['config.rs', 'hardware.rs', 'diagnostics.rs']) {
+        const src = readFileSync(join(ROOT, 'desktop', 'src-tauri', 'src', rsName), 'utf8');
+        expect(src).toContain('rename_all = "camelCase"');
+      }
+    });
+
+    it('targets desktop projectPath in tauri-action for multi-OS bundling', () => {
+      expect(workflow).toContain('projectPath: desktop');
+      expect(workflow).toContain('APPIMAGE_EXTRACT_AND_RUN');
     });
 
     it('triggers on version tags and workflow_dispatch', () => {
@@ -278,8 +316,16 @@ describe('Release Packaging Verification', () => {
       vercelignore = readFileSync(join(ROOT, '.vercelignore'), 'utf8');
     });
 
-    it('ignores desktop/src-tauri/resources/', () => {
+    it('ignores desktop/src-tauri/resources/, target, models, databases, and keys', () => {
       expect(gitignore).toContain('desktop/src-tauri/resources/');
+      expect(gitignore).toContain('desktop/src-tauri/target/');
+      expect(gitignore).toContain('*.gguf');
+      expect(gitignore).toContain('*.part');
+      expect(gitignore).toContain('*.db');
+      expect(gitignore).toContain('*.db-wal');
+      expect(gitignore).toContain('*.db-shm');
+      expect(gitignore).toContain('*.key');
+      expect(gitignore).toContain('*.pem');
       expect(vercelignore).toContain('desktop/src-tauri/resources/');
     });
   });
