@@ -1,4 +1,7 @@
 import { createServer, type Server } from 'node:http';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   AudioWorkerAdapter,
@@ -18,6 +21,7 @@ import { SecurityError } from '../../src/modules/security_guard/errors.js';
 
 const servers: Server[] = [];
 const noxServers: NoxServer[] = [];
+const tempDirs: string[] = [];
 
 afterEach(async () => {
   while (noxServers.length > 0) {
@@ -25,6 +29,9 @@ afterEach(async () => {
   }
   while (servers.length > 0) {
     await new Promise<void>((r) => servers.pop()!.close(() => r()));
+  }
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop()!, { recursive: true, force: true });
   }
 });
 
@@ -166,7 +173,9 @@ describe('Sovereign Multimodal Studio Adapters & Privacy Enforcement', () => {
     process.env.NOX_STUDIO_IMAGE_PROVIDER = 'openai';
 
     try {
-      const server = new NoxServer({ port: 0, host: '127.0.0.1' });
+      const dataDirectory = mkdtempSync(join(tmpdir(), 'nox-studio-workers-'));
+      tempDirs.push(dataDirectory);
+      const server = new NoxServer({ dataDirectory, port: 0, host: '127.0.0.1' });
       noxServers.push(server);
       const info = await server.start();
 
