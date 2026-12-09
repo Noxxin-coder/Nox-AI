@@ -6,6 +6,7 @@ RUN npm ci
 COPY tsconfig.json ./
 COPY src/ ./src/
 COPY scripts/ ./scripts/
+COPY skills/ ./skills/
 RUN npm run build
 
 # ── Runtime stage ─────────────────────────────────────────────────────────
