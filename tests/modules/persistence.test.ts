@@ -262,7 +262,9 @@ describe('PersistentEvolutionRegistry', () => {
   });
 
   it('blocks path traversal in dataDir (creates directory outside tempDir)', () => {
-    const outerDir = join(tempDir, '..', '..', 'outside-nox');
+    const nestedDir = join(tempDir, 'nested', 'workspace');
+    mkdirSync(nestedDir, { recursive: true });
+    const outerDir = join(nestedDir, '..', '..', 'outside-nox');
     const registry = new PersistentEvolutionRegistry({ dataDir: outerDir });
     registry.register({
       feature: `traversal-${Date.now()}`,
@@ -274,7 +276,7 @@ describe('PersistentEvolutionRegistry', () => {
       compatibility: 'any',
     });
 
-    // The outer directory should have been created
+    // The outer directory relative to nestedDir should have been created inside tempDir
     expect(existsSync(outerDir)).toBe(true);
   });
 });

@@ -42,9 +42,9 @@ describe('.github/workflows/ci.yml', () => {
     expect(existsSync(ciPath)).toBe(true);
   });
 
-  it('pins Node 20, runs the verify steps, and builds Docker with least privilege', () => {
+  it('pins Node 22, runs the verify steps, and builds Docker with least privilege', () => {
     const ci = read(ciPath);
-    expect(ci).toContain('node-version: 20');
+    expect(ci).toContain('node-version: 22');
     expect(ci).toContain('npm run typecheck');
     expect(ci).toContain('npm run build');
     expect(ci).toContain('npm test');
