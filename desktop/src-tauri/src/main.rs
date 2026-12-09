@@ -29,7 +29,7 @@ fn main() {
         .setup(|app| {
             let app_dir = config::app_data_dir()?;
             let log_dir = app_dir.join("logs");
-            logging::init_logging(&log_dir);
+            logging::init_logging(&log_dir.join("noxxin-desktop.log"));
             logging::log("info", "NOXXIN desktop native host starting");
 
             build_tray(app.handle())?;

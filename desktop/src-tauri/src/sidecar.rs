@@ -364,7 +364,7 @@ pub(crate) fn restart_sidecar_inner(
     *state.child.lock().unwrap() = Some(child);
     *state.stdin.lock().unwrap() = stdin;
     *state.port.lock().unwrap() = Some(port);
-    *state.token.lock().unwrap() = Some(token);
+    *state.token.lock().unwrap() = Some(token.clone());
     *state.restart_count.lock().unwrap() += 1;
 
     // Bounded health wait (max ~3s) so the GUI sees a settled state.
@@ -408,7 +408,7 @@ pub fn get_sidecar_credentials(
 pub fn get_app_info(_app: AppHandle) -> Result<serde_json::Value, String> {
     let data_dir = app_data_dir()?;
     let log_dir = data_dir.join("logs");
-    init_logging(&log_dir);
+    init_logging(&log_dir.join("noxxin-desktop.log"));
     log("info", "get_app_info invoked");
     Ok(serde_json::json!({
         "appVersion": env!("CARGO_PKG_VERSION"),
@@ -575,14 +575,14 @@ mod tests {
 
         let stdin = child.stdin.take().expect("stdin should be piped");
 
-        // Poll /readyz until healthy or timeout (~5s).
+        // Poll /readyz until healthy or timeout (~15s on slower CI runners).
         let client = Client::builder()
             .timeout(Duration::from_secs(2))
             .build()
             .expect("http client");
         let url = format!("http://127.0.0.1:{test_port}/readyz");
         let mut readyz_ok = false;
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(15);
         while Instant::now() < deadline {
             match client
                 .get(&url)

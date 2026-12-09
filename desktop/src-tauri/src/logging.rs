@@ -98,7 +98,7 @@ static LOG_PATH: OnceLock<Option<String>> = OnceLock::new();
 
 /// Initialize the global log path. Called once during Tauri setup.
 pub fn init_logging(log_path: &Path) {
-    if let Ok(s) = log_path.to_str() {
+    if let Some(s) = log_path.to_str() {
         let _ = LOG_PATH.set(Some(s.to_string()));
     }
 }
