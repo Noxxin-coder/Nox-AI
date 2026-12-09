@@ -86,7 +86,7 @@ mod tests {
 
     #[test]
     fn default_fallback_on_missing_file() {
-        let dir = temp_dir().join(format!("nox-config-test-{}", std::process::id()));
+        let dir = temp_dir().join(format!("nox-config-missing-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let store = ConfigStore::new(&dir);
         let settings = store.load().expect("missing config should return defaults");
@@ -97,7 +97,7 @@ mod tests {
 
     #[test]
     fn save_then_reload_roundtrips() {
-        let dir = temp_dir().join(format!("nox-config-test-{}", std::process::id()));
+        let dir = temp_dir().join(format!("nox-config-roundtrip-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let store = ConfigStore::new(&dir);
         let original = DesktopSettings {
@@ -118,7 +118,7 @@ mod tests {
 
     #[test]
     fn corrupt_config_returns_error_not_panic() {
-        let dir = temp_dir().join(format!("nox-config-test-{}", std::process::id()));
+        let dir = temp_dir().join(format!("nox-config-corrupt-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("config.json"), "{not valid json}").unwrap();
