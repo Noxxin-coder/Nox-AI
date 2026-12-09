@@ -165,7 +165,10 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact_name }}
-          path: desktop/src-tauri/target/release/bundle/**/*.{exe,msi}
+          path: |
+            desktop/src-tauri/target/release/bundle/nsis/*.exe
+            desktop/src-tauri/target/release/bundle/msi/*.msi
+          if-no-files-found: error
           retention-days: 30
 
       - name: Upload Linux installers
@@ -173,7 +176,10 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact_name }}
-          path: desktop/src-tauri/target/release/bundle/**/*.{deb,AppImage}
+          path: |
+            desktop/src-tauri/target/release/bundle/deb/*.deb
+            desktop/src-tauri/target/release/bundle/appimage/*.AppImage
+          if-no-files-found: error
           retention-days: 30
 
       - name: Upload macOS installers
@@ -181,7 +187,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact_name }}
-          path: desktop/src-tauri/target/release/bundle/**/*.dmg
+          path: desktop/src-tauri/target/release/bundle/dmg/*.dmg
+          if-no-files-found: error
           retention-days: 30
 
   create-release:
