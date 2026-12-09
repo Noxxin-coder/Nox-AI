@@ -4,6 +4,38 @@ All notable changes to Nox AI are documented in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 semantic versioning.
 
+## [2.1.2] - 2026-12-10 — Windows Packaged Sidecar & UI Hotfix
+
+Hotfix release resolving packaged Windows `.exe` sidecar auto-start and
+polishing live Chat / navigation rail UX discovered during `v2.1.1` testing.
+
+### Fixed
+- **Packaged Windows `.exe` Sidecar Auto-Start**: Added background
+  `sidecar::auto_start_sidecar` invocation inside Tauri `.setup(...)` in
+  `desktop/src-tauri/src/main.rs` so the bundled Node sidecar boots
+  automatically on desktop launch without manual restart.
+- **Sidecar Startup Diagnostics & Error Capturing**: Captured redacted stderr
+  tail (`stderr_tail` + drained stdout) in `desktop/src-tauri/src/sidecar.rs`,
+  set safe sidecar `current_dir`, added `"starting"` / `"error"` states with
+  early `try_wait()` crash detection and redacted `lastError` forwarding via
+  `get_sidecar_credentials` and `get_sidecar_status`, plus staged an isolated
+  CommonJS `package.json` in `scripts/stage-desktop-resources.cjs`.
+- **Chat Error Banner & Retry Fix**: Fixed stale rejected credential promise
+  caching in `desktop/src/lib/chatApi.ts`, deduplicated stacked
+  `Sidecar unavailable` `<ErrorBanner>` alerts in `ChatWorkspaceView.tsx`, and
+  surfaced redacted `lastError` details cleanly in `CommandHome.tsx` & Chat.
+- **Clean Navigation Rail & Zero-API Privacy Default**: Removed internal dev
+  milestone badges (`M3`–`M9`) from `Rail.tsx` and stale `M* — Planned` hints
+  from `ContextSidebar.tsx`; defaulted Chat Privacy selector in
+  `ChatWorkspaceView.tsx` to `local`.
+
+### Added
+- **Isolated Installed-Bundle Boot Test**: Added a real temporary-directory
+  execution smoke test in `tests/modules/release_packaging.test.ts` verifying
+  staged `runtime/node[.exe]` boots `dist/src/sidecar.js` completely outside the
+  repo with `NOX_DATA_DIR`, `NOX_SKILLS_DIR`, `/healthz`, `/readyz`
+  (`skillsLoaded: 10`), and clean stdin-EOF shutdown.
+
 ## [2.1.0] - 2026-12-07 — Sovereign Edition
 
 Zero-API-Key local Sovereign AI, standalone bundled-Node Windows/Linux/macOS

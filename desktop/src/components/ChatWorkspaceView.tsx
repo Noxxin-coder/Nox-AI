@@ -3,7 +3,7 @@
  */
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import type { OperatingMode } from '../lib/tauriBridge';
+import { getSidecarStatus, type OperatingMode } from '../lib/tauriBridge';
 import {
   createConversation,
   deleteConversation,
@@ -33,12 +33,14 @@ const DEFAULT_USER_ID = 'desktop-user';
 export interface ChatWorkspaceViewProps {
   userId?: string;
   defaultOperatingMode?: OperatingMode;
+  refreshKey?: number;
   onNotify?: (toast: { type: ToastType; title: string; message?: string }) => void;
 }
 
 export function ChatWorkspaceView({
   userId = DEFAULT_USER_ID,
-  defaultOperatingMode = 'hybrid',
+  defaultOperatingMode = 'local',
+  refreshKey = 0,
   onNotify,
 }: ChatWorkspaceViewProps): React.ReactElement {
   const [conversations, setConversations] = useState<ConversationRecord[]>([]);
@@ -87,7 +89,16 @@ export function ChatWorkspaceView({
         setMessages(detail.messages);
       }
     } catch (err) {
-      setListError(err instanceof Error ? err.message : 'Failed to load conversations.');
+      let msg = err instanceof Error ? err.message : 'Failed to load conversations.';
+      if (msg.startsWith('Sidecar unavailable')) {
+        const statusRes = await getSidecarStatus().catch(() => null);
+        if (statusRes?.ok && statusRes.data.lastError) {
+          msg = `Sidecar unavailable: ${statusRes.data.lastError}`;
+        } else if (statusRes?.ok && statusRes.data.state === 'starting') {
+          msg = 'Sidecar starting — initializing local runtime...';
+        }
+      }
+      setListError(msg);
     } finally {
       setLoadingList(false);
     }
@@ -95,7 +106,7 @@ export function ChatWorkspaceView({
 
   useEffect(() => {
     void refreshList();
-  }, [refreshList]);
+  }, [refreshList, refreshKey]);
 
   const handleSelectConversation = useCallback(async (id: string) => {
     setActiveConvId(id);
@@ -247,10 +258,26 @@ export function ChatWorkspaceView({
     mode, skillId, providerId, enableWebSearch, enableKnowledgeRag,
   ]);
 
+  const isSameSidecarError =
+    Boolean(listError) &&
+    Boolean(streamError) &&
+    (listError === streamError ||
+      (listError!.startsWith('Sidecar unavailable') && streamError!.startsWith('Sidecar unavailable')));
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14, height: '100%', minHeight: 500 }}>
-      {listError && <ErrorBanner message={listError} onDismiss={() => setListError(null)} />}
-      {streamError && <ErrorBanner message={streamError} onDismiss={() => setStreamError(null)} />}
+      {listError && (
+        <ErrorBanner
+          message={listError}
+          onDismiss={() => {
+            setListError(null);
+            if (isSameSidecarError) setStreamError(null);
+          }}
+        />
+      )}
+      {streamError && !isSameSidecarError && (
+        <ErrorBanner message={streamError} onDismiss={() => setStreamError(null)} />
+      )}
 
       <div
         style={{

@@ -44,7 +44,8 @@ export default function StatusBar({
       if (!isMountedRef.current) return;
       if (r.ok) { setSidecar(r.data); setSidecarError(false); }
       else setSidecarError(true);
-      timer = setTimeout(poll, 3000);
+      const delay = r.ok && r.data.state === 'starting' ? 600 : 3000;
+      timer = setTimeout(poll, delay);
     }
     void poll();
     return () => clearTimeout(timer);

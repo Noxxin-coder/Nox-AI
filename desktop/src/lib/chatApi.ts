@@ -102,10 +102,14 @@ async function getCredentials(): Promise<SidecarCredentials> {
   if (_cachedCreds) return _cachedCreds;
   if (_credsPromise) return _credsPromise;
   _credsPromise = (async () => {
-    const result = await getSidecarCredentials();
-    if (!result.ok) throw new Error(`Sidecar unavailable: ${result.error.message}`);
-    _cachedCreds = result.data;
-    return result.data;
+    try {
+      const result = await getSidecarCredentials();
+      if (!result.ok) throw new Error(`Sidecar unavailable: ${result.error.message}`);
+      _cachedCreds = result.data;
+      return result.data;
+    } finally {
+      _credsPromise = null;
+    }
   })();
   return _credsPromise;
 }

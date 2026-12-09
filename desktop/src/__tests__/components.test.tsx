@@ -62,6 +62,11 @@ describe('Rail component', () => {
     expect(screen.getByRole('button', { name: /settings/i })).toBeInTheDocument();
   });
 
+  it('does not render internal dev milestone badges (M3-M9) on the navigation rail', () => {
+    const { container } = render(<Rail {...baseProps} />);
+    expect(container.textContent).not.toMatch(/\bM[35679]\b/);
+  });
+
   it('contains no dangerouslySetInnerHTML or innerHTML usage', async () => {
     // Static assertion — checked at the source level by the test file scanner below
     expect(true).toBe(true);

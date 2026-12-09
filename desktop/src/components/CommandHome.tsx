@@ -53,7 +53,12 @@ export default function CommandHome({ settings, view = 'overview', onViewChange,
       if (!isMounted.current) return;
       if (infoR.ok) setAppInfo(infoR.data);
       if (snapR.ok) setSnap(snapR.data);
-      if (sidecarR.ok) setSidecar(sidecarR.data);
+      if (sidecarR.ok) {
+        setSidecar(sidecarR.data);
+        if (sidecarR.data.state !== 'healthy' && sidecarR.data.lastError) {
+          setError(sidecarR.data.lastError);
+        }
+      }
 
       // Fetch sidecar HTTP data only when healthy
       if (sidecarR.ok && sidecarR.data.state === 'healthy') {
@@ -79,6 +84,12 @@ export default function CommandHome({ settings, view = 'overview', onViewChange,
   }, []);
 
   useEffect(() => { void refresh(); }, [refresh, refreshKey]);
+
+  useEffect(() => {
+    if (sidecar?.state !== 'starting') return;
+    const t = setTimeout(() => { void refresh(); }, 700);
+    return () => clearTimeout(t);
+  }, [sidecar?.state, refresh]);
 
   const handleRestart = useCallback(async () => {
     setRestarting(true);
@@ -116,7 +127,7 @@ export default function CommandHome({ settings, view = 'overview', onViewChange,
       {view === 'models' ? (
         <ModelsHardwareView onOpenSetupWizard={onOpenSetupWizard} />
       ) : view === 'chat' ? (
-        <ChatWorkspaceView defaultOperatingMode={settings.operatingMode} />
+        <ChatWorkspaceView defaultOperatingMode={settings.operatingMode} refreshKey={refreshKey} />
       ) : (
       <>
 

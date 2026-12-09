@@ -2,7 +2,7 @@
   "name": "nox-ai",
   "displayName": "Nox AI",
   "description": "Local-first AI chat application with a shared CLI and VS Code workspace integration",
-  "version": "2.1.0",
+  "version": "2.1.2",
   "publisher": "noxxin-coder",
   "license": "MIT",
   "repository": {

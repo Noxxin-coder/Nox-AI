@@ -189,6 +189,32 @@ describe('ChatWorkspaceView', () => {
     });
   });
 
+  it('defaults the Chat Privacy selector to local for zero-API-key safety', async () => {
+    render(<ChatWorkspaceView />);
+    await waitFor(() => {
+      expect(screen.getByText('Make an HTML card')).toBeInTheDocument();
+    });
+    const privacySelect = screen.getByLabelText(/privacy/i) as HTMLSelectElement;
+    expect(privacySelect.value).toBe('local');
+  });
+
+  it('deduplicates stacked Sidecar unavailable error banners when both thread load and action fail', async () => {
+    mockListConversations.mockRejectedValue(new Error('Sidecar unavailable: sidecar not running'));
+    mockCreateConversation.mockRejectedValue(new Error('Sidecar unavailable: sidecar not running'));
+
+    render(<ChatWorkspaceView />);
+    await waitFor(() => {
+      expect(screen.getAllByRole('alert')).toHaveLength(1);
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /\+\s*new/i }));
+    await waitFor(() => {
+      expect(mockCreateConversation).toHaveBeenCalled();
+    });
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+    expect(screen.getByRole('alert').textContent).toContain('Sidecar unavailable');
+  });
+
   it('contains zero innerHTML, dangerouslySetInnerHTML, or allow-scripts in M5 files', () => {
     const files = [
       path.resolve(__dirname, '../lib/chatApi.ts'),

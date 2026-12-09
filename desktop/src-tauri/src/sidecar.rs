@@ -1,15 +1,16 @@
 use crate::config::{app_data_dir, ConfigStore, DesktopSettings};
-use crate::logging::{init_logging, log};
+use crate::logging::{init_logging, log, redact};
 use crate::secrets::read_allowlisted_env_pairs;
 use rand::RngCore;
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 
@@ -41,6 +42,10 @@ pub struct SidecarState {
     pub token: Mutex<Option<String>>,
     pub restart_count: Mutex<u32>,
     pub log_path: Mutex<Option<String>>,
+    pub starting: Mutex<bool>,
+    pub last_error: Mutex<Option<String>>,
+    pub stderr_tail: Arc<Mutex<Vec<String>>>,
+    pub startup_lock: Mutex<()>,
 }
 
 impl SidecarState {
@@ -52,7 +57,20 @@ impl SidecarState {
             token: Mutex::new(None),
             restart_count: Mutex::new(0),
             log_path: Mutex::new(None),
+            starting: Mutex::new(false),
+            last_error: Mutex::new(None),
+            stderr_tail: Arc::new(Mutex::new(Vec::new())),
+            startup_lock: Mutex::new(()),
         }
+    }
+}
+
+fn format_stderr_tail(tail: &Arc<Mutex<Vec<String>>>) -> Option<String> {
+    let lines = tail.lock().unwrap();
+    if lines.is_empty() {
+        None
+    } else {
+        Some(lines.join(" | "))
     }
 }
 
@@ -168,11 +186,18 @@ fn sidecar_env(
     port: u16,
     token: &str,
     admin_token: &str,
+    entry: &Path,
 ) -> Result<HashMap<String, String>, String> {
     let data_dir = app_data_dir()?;
     let data_dir = data_dir.join("data");
     fs::create_dir_all(&data_dir)
         .map_err(|e| format!("cannot create NOX_DATA_DIR: {e}"))?;
+    let entry_sibling_skills = entry
+        .parent()
+        .and_then(|p| p.parent())
+        .and_then(|p| p.parent())
+        .map(|root| root.join("skills"))
+        .filter(|p| p.is_dir());
     let skills_dir = app
         .path()
         .resource_dir()
@@ -184,6 +209,7 @@ fn sidecar_env(
             ];
             candidates.into_iter().find(|p| p.is_dir())
         })
+        .or(entry_sibling_skills)
         .or_else(|| {
             // Dev-mode fallback: repo root skills/
             let dev_skills = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -221,13 +247,26 @@ fn sidecar_env(
 }
 
 /// Spawn the sidecar child process. Returns (child, port, token, stdin).
-fn spawn_sidecar(app: &AppHandle) -> Result<(Child, u16, String, Option<std::process::ChildStdin>), String> {
+fn spawn_sidecar(
+    app: &AppHandle,
+    stderr_tail: Arc<Mutex<Vec<String>>>,
+) -> Result<(Child, u16, String, Option<std::process::ChildStdin>), String> {
     let node_bin = resolve_node_executable(app);
     let entry = resolve_sidecar_entry(app)?;
     let port = pick_free_port()?;
     let token = new_token();
     let admin_token = new_token();
-    let env = sidecar_env(app, port, &token, &admin_token)?;
+    let env = sidecar_env(app, port, &token, &admin_token, &entry)?;
+
+    log(
+        "info",
+        &format!(
+            "spawning sidecar port={} node={} entry={}",
+            port,
+            node_bin.display(),
+            entry.display()
+        ),
+    );
 
     let mut cmd = Command::new(&node_bin);
     cmd.arg(&entry)
@@ -235,6 +274,19 @@ fn spawn_sidecar(app: &AppHandle) -> Result<(Child, u16, String, Option<std::pro
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+
+    if let Some(sidecar_root) = entry
+        .parent()
+        .and_then(|p| p.parent())
+        .and_then(|p| p.parent())
+        .filter(|p| p.is_dir())
+    {
+        cmd.current_dir(sidecar_root);
+    } else if let Ok(app_dir) = app_data_dir() {
+        if app_dir.is_dir() {
+            cmd.current_dir(app_dir);
+        }
+    }
 
     #[cfg(windows)]
     {
@@ -245,17 +297,43 @@ fn spawn_sidecar(app: &AppHandle) -> Result<(Child, u16, String, Option<std::pro
 
     let mut child = cmd.spawn().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
-            format!(
+            redact(&format!(
                 "Node.js runtime not found ({}). Reinstall NOXXIN AI (bundled Node runtime), install Node.js 22+, or set NOX_NODE_BIN.",
                 node_bin.display()
-            )
+            ))
         } else {
-            format!("failed to spawn node sidecar ({}): {e}", node_bin.display())
+            redact(&format!("failed to spawn node sidecar ({}): {e}", node_bin.display()))
         }
     })?;
 
-    // Capture startup stderr for diagnostics if it exits immediately.
-    let _ = child.stderr.take();
+    // Drain stdout so the child never blocks on a full OS pipe buffer.
+    if let Some(stdout) = child.stdout.take() {
+        std::thread::spawn(move || {
+            let reader = BufReader::new(stdout);
+            for _ in reader.lines().map_while(Result::ok) {}
+        });
+    }
+
+    // Capture startup & runtime stderr lines (redacted) for diagnostics and error reporting.
+    if let Some(stderr) = child.stderr.take() {
+        std::thread::spawn(move || {
+            let reader = BufReader::new(stderr);
+            for line in reader.lines().map_while(Result::ok) {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let clean = redact(trimmed);
+                log("warn", &format!("sidecar stderr: {clean}"));
+                let mut buf = stderr_tail.lock().unwrap();
+                if buf.len() >= 12 {
+                    buf.remove(0);
+                }
+                buf.push(clean);
+            }
+        });
+    }
+
     // Retain the stdin handle so the Rust host can drop it (closing the pipe)
     // to trigger the sidecar's stdin-EOF graceful shutdown on Windows.
     let stdin = child.stdin.take();
@@ -325,24 +403,64 @@ fn stop_child(state: &SidecarState) -> Result<(), String> {
 /// Tauri command: get_sidecar_status — health-poll /readyz and report state.
 #[tauri::command]
 pub fn get_sidecar_status(_app: AppHandle, state: tauri::State<'_, SidecarState>) -> SidecarStatus {
+    let starting = *state.starting.lock().unwrap();
+    let mut stored_error = state.last_error.lock().unwrap().clone();
+
+    // Detect unexpected child exit so status reports "error" immediately with stderr.
+    let pid = {
+        let mut child_guard = state.child.lock().unwrap();
+        let mut crashed = false;
+        let mut exit_desc = String::new();
+        if let Some(child) = child_guard.as_mut() {
+            if let Ok(Some(exit_status)) = child.try_wait() {
+                crashed = true;
+                exit_desc = format!("sidecar exited ({exit_status})");
+            }
+        }
+        if crashed {
+            *child_guard = None;
+            *state.stdin.lock().unwrap() = None;
+            *state.port.lock().unwrap() = None;
+            *state.token.lock().unwrap() = None;
+            let tail = format_stderr_tail(&state.stderr_tail);
+            let msg = match tail {
+                Some(t) => redact(&format!("{exit_desc}: {t}")),
+                None => exit_desc,
+            };
+            *state.last_error.lock().unwrap() = Some(msg.clone());
+            stored_error = Some(msg);
+            None
+        } else {
+            child_guard.as_ref().map(|c| c.id())
+        }
+    };
+
     let port = *state.port.lock().unwrap();
     let token = state.token.lock().unwrap().clone();
     let restart_count = *state.restart_count.lock().unwrap();
-    let pid = state.child.lock().unwrap().as_ref().map(|c| c.id());
 
-    let (state_str, skills_loaded, modules_ready, last_error) =
-        match (port, token) {
-            (Some(port), Some(token)) => match poll_readyz(port, &token) {
-                Ok(readyz) => (
-                    "healthy".into(),
-                    Some(readyz.skills_loaded),
-                    Some(readyz.modules_ready),
-                    None,
-                ),
-                Err(e) => ("degraded".into(), None, None, Some(e)),
-            },
-            _ => ("stopped".into(), None, None, None),
-        };
+    let (state_str, skills_loaded, modules_ready, last_error) = match (port, token) {
+        (Some(port), Some(token)) => match poll_readyz(port, &token) {
+            Ok(readyz) => (
+                "healthy".into(),
+                Some(readyz.skills_loaded),
+                Some(readyz.modules_ready),
+                None,
+            ),
+            Err(_) if starting => ("starting".into(), None, None, None),
+            Err(e) => {
+                let tail = format_stderr_tail(&state.stderr_tail);
+                let msg = match tail {
+                    Some(t) => redact(&format!("{e} ({t})")),
+                    None => redact(&e),
+                };
+                ("degraded".into(), None, None, Some(msg))
+            }
+        },
+        _ if starting => ("starting".into(), None, None, None),
+        _ if stored_error.is_some() => ("error".into(), None, None, stored_error),
+        _ => ("stopped".into(), None, None, None),
+    };
 
     SidecarStatus {
         state: state_str,
@@ -359,22 +477,82 @@ pub(crate) fn restart_sidecar_inner(
     app: &AppHandle,
     state: &SidecarState,
 ) -> Result<(), String> {
+    let _startup = state.startup_lock.lock().unwrap();
+    *state.starting.lock().unwrap() = true;
+    *state.last_error.lock().unwrap() = None;
+    state.stderr_tail.lock().unwrap().clear();
+
+    let res = do_restart_sidecar(app, state);
+    *state.starting.lock().unwrap() = false;
+    res
+}
+
+fn do_restart_sidecar(app: &AppHandle, state: &SidecarState) -> Result<(), String> {
     stop_child(state)?;
-    let (child, port, token, stdin) = spawn_sidecar(app)?;
+    let (child, port, token, stdin) = match spawn_sidecar(app, Arc::clone(&state.stderr_tail)) {
+        Ok(spawned) => spawned,
+        Err(e) => {
+            let clean = redact(&e);
+            *state.last_error.lock().unwrap() = Some(clean.clone());
+            log("error", &format!("sidecar spawn failed: {clean}"));
+            return Err(clean);
+        }
+    };
     *state.child.lock().unwrap() = Some(child);
     *state.stdin.lock().unwrap() = stdin;
     *state.port.lock().unwrap() = Some(port);
     *state.token.lock().unwrap() = Some(token.clone());
     *state.restart_count.lock().unwrap() += 1;
 
-    // Bounded health wait (max ~3s) so the GUI sees a settled state.
-    for _ in 0..30 {
+    // Bounded health wait (max 15s) with early crash detection.
+    for _ in 0..100 {
+        {
+            let mut child_guard = state.child.lock().unwrap();
+            if let Some(child) = child_guard.as_mut() {
+                if let Ok(Some(status)) = child.try_wait() {
+                    *child_guard = None;
+                    *state.stdin.lock().unwrap() = None;
+                    *state.port.lock().unwrap() = None;
+                    *state.token.lock().unwrap() = None;
+                    drop(child_guard);
+                    std::thread::sleep(Duration::from_millis(80));
+                    let tail = format_stderr_tail(&state.stderr_tail);
+                    let msg = match tail {
+                        Some(t) => redact(&format!("sidecar exited early ({status}): {t}")),
+                        None => format!("sidecar exited early ({status})"),
+                    };
+                    *state.last_error.lock().unwrap() = Some(msg.clone());
+                    log("error", &msg);
+                    return Err(msg);
+                }
+            }
+        }
         if poll_readyz(port, &token).is_ok() {
+            *state.last_error.lock().unwrap() = None;
+            log("info", &format!("sidecar healthy on 127.0.0.1:{port}"));
             return Ok(());
         }
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(150));
     }
-    Err("sidecar spawned but did not become healthy within 3s".into())
+
+    let tail = format_stderr_tail(&state.stderr_tail);
+    let msg = match tail {
+        Some(t) => redact(&format!("sidecar spawned but did not become healthy within 15s: {t}")),
+        None => "sidecar spawned but did not become healthy within 15s".into(),
+    };
+    *state.last_error.lock().unwrap() = Some(msg.clone());
+    log("error", &msg);
+    Err(msg)
+}
+
+/// Auto-start the managed AI sidecar during application boot.
+pub fn auto_start_sidecar(app: &AppHandle) {
+    if let Some(state) = app.try_state::<SidecarState>() {
+        log("info", "auto-starting bundled AI sidecar");
+        if let Err(e) = restart_sidecar_inner(app, state.inner()) {
+            log("error", &format!("initial sidecar startup failed: {e}"));
+        }
+    }
 }
 
 /// Tauri command: restart_sidecar — stop existing, spawn new, health-poll.
@@ -392,14 +570,24 @@ pub fn restart_sidecar(
 pub fn get_sidecar_credentials(
     state: tauri::State<'_, SidecarState>,
 ) -> Result<serde_json::Value, String> {
+    let starting = *state.starting.lock().unwrap();
+    let stored_error = state.last_error.lock().unwrap().clone();
     let port = *state.port.lock().unwrap();
     let token = state.token.lock().unwrap().clone();
+
+    if starting {
+        return Err("sidecar starting — initializing local runtime".into());
+    }
+
     match (port, token) {
         (Some(port), Some(token)) => Ok(serde_json::json!({
             "baseUrl": format!("http://127.0.0.1:{port}"),
             "sessionToken": token,
         })),
-        _ => Err("sidecar not running".into()),
+        _ => match stored_error {
+            Some(err) => Err(redact(&err)),
+            None => Err("sidecar not running".into()),
+        },
     }
 }
 

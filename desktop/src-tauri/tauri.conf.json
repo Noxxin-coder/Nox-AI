@@ -1,6 +1,6 @@
 {
   "productName": "NOXXIN AI",
-  "version": "2.1.0",
+  "version": "2.1.2",
   "identifier": "com.noxxin.ai",
   "build": {
     "beforeBuildCommand": "npm run build",

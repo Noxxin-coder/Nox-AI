@@ -138,10 +138,17 @@ function main() {
     console.log(`  Bundled Node runtime at: ${bundledNodeRuntime}`);
   }
 
-  // Generate sidecar-manifest.json
+  // Generate sidecar-manifest.json and minimal CommonJS package scope (zero node_modules)
   const packageJson = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
+  const sidecarPkg = {
+    name: 'noxxin-sidecar',
+    version: packageJson.version || '2.1.2',
+    private: true,
+  };
+  writeFileSync(join(TARGET_DIR, 'package.json'), JSON.stringify(sidecarPkg, null, 2));
+
   const manifest = {
-    appVersion: packageJson.version || '2.1.0',
+    appVersion: packageJson.version || '2.1.2',
     minNodeMajor: 22,
     stagedAt: new Date().toISOString(),
     sidecarEntry: 'dist/src/sidecar.js',
@@ -153,11 +160,12 @@ function main() {
     skillManifestCount: manifestCount,
   };
   writeFileSync(join(TARGET_DIR, 'sidecar-manifest.json'), JSON.stringify(manifest, null, 2));
-  console.log('Generated sidecar-manifest.json');
+  console.log('Generated sidecar-manifest.json and isolated package.json');
 
   // Verify critical files exist
   const criticalFiles = [
     join(TARGET_DIST, 'sidecar.js'),
+    join(TARGET_DIR, 'package.json'),
     join(TARGET_DIR, 'sidecar-manifest.json'),
   ];
   for (const f of criticalFiles) {

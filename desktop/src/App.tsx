@@ -52,6 +52,7 @@ function App(): React.ReactElement {
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [onboardingState, setOnboardingState] = useState<SovereignOnboardingState | null>(null);
   const onboardingCheckedRef = useRef(false);
+  const lastSidecarStateRef = useRef<string | null>(null);
 
   // Apply theme immediately on mount to prevent flash
   useEffect(() => {
@@ -80,9 +81,21 @@ function App(): React.ReactElement {
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout>;
     async function hydrateTelemetry() {
+      let nextDelayMs = 15000;
       if (!document.hidden) {
         try {
           const status = await getSidecarStatus();
+          if (!cancelled && status.ok) {
+            const curState = status.data.state;
+            const prevState = lastSidecarStateRef.current;
+            lastSidecarStateRef.current = curState;
+            if (curState === 'starting') {
+              nextDelayMs = 600;
+            }
+            if (prevState !== null && prevState !== 'healthy' && curState === 'healthy') {
+              setRefreshKey((k) => k + 1);
+            }
+          }
           if (!cancelled && status.ok && status.data.state === 'healthy') {
             const [hwRes, finopsRes] = await Promise.allSettled([
               getHardwareProfile('desktop-user'),
@@ -122,7 +135,7 @@ function App(): React.ReactElement {
           // Non-fatal in offline/test environments
         }
       }
-      if (!cancelled) timer = setTimeout(hydrateTelemetry, 15000);
+      if (!cancelled) timer = setTimeout(hydrateTelemetry, nextDelayMs);
     }
     void hydrateTelemetry();
     return () => {

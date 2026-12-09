@@ -26,15 +26,15 @@ const HUB_CONTEXT: Record<string, { title: string; actions: Array<{ id?: string;
   workspaces: {
     title: 'Workspaces',
     actions: [
-      { label: 'New Workspace', hint: 'M3 — Planned' },
-      { label: 'Open Recent', hint: 'No recent workspaces' },
+      { label: 'New Workspace', hint: 'Create DAG project' },
+      { label: 'Open Recent', hint: 'Recent workspaces' },
       { label: 'Workspace Settings', hint: 'Configure defaults' },
     ],
   },
   research: {
     title: 'Research',
     actions: [
-      { label: 'Web Search', hint: 'M5 — Planned' },
+      { label: 'Web Search', hint: 'Deep cited research' },
       { label: 'RAG Documents', hint: 'Knowledge base' },
       { label: 'Citation Manager', hint: 'Manage references' },
     ],
@@ -42,15 +42,15 @@ const HUB_CONTEXT: Record<string, { title: string; actions: Array<{ id?: string;
   studio: {
     title: 'Studio',
     actions: [
-      { label: 'Image Generation', hint: 'M6 — Planned' },
-      { label: 'Audio Generation', hint: 'M6 — Planned' },
-      { label: 'Video Generation', hint: 'M6 — Planned' },
+      { label: 'Image Generation', hint: 'Local SD / image pipeline' },
+      { label: 'Audio Generation', hint: 'Local TTS / STT pipeline' },
+      { label: 'Video Generation', hint: 'Storyboard / video job' },
     ],
   },
   developer: {
     title: 'Developer',
     actions: [
-      { label: 'Code Editor', hint: 'M9 — Planned' },
+      { label: 'Code Editor', hint: 'Workspace files & diffs' },
       { label: 'AI Completions', hint: 'Inline suggestions' },
       { label: 'Language Server', hint: 'LSP integration' },
     ],
@@ -58,7 +58,7 @@ const HUB_CONTEXT: Record<string, { title: string; actions: Array<{ id?: string;
   memory: {
     title: 'Memory',
     actions: [
-      { label: 'Conversation History', hint: 'M3 — Planned' },
+      { label: 'Conversation History', hint: 'Memory & thread recall' },
       { label: 'Knowledge Base', hint: 'SQLite-backed RAG' },
       { label: 'Memory Settings', hint: 'Retention policy' },
     ],

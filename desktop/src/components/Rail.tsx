@@ -11,13 +11,13 @@ interface RailItem {
 }
 
 const RAIL_ITEMS: RailItem[] = [
-  { id: 'command',    label: 'Command',      icon: <IconCommand />,   shortcut: 'Ctrl+1' },
-  { id: 'workspaces', label: 'Workspaces',   icon: <IconWorkspaces />, badge: 'M3', shortcut: 'Ctrl+2' },
-  { id: 'research',   label: 'Research',     icon: <IconResearch />,   badge: 'M5', shortcut: 'Ctrl+3' },
-  { id: 'studio',     label: 'Studio',       icon: <IconStudio />,     badge: 'M6', shortcut: 'Ctrl+4' },
-  { id: 'developer',  label: 'Developer',    icon: <IconDeveloper />,  badge: 'M9', shortcut: 'Ctrl+5' },
-  { id: 'memory',     label: 'Memory',       icon: <IconMemory />,     badge: 'M3', shortcut: 'Ctrl+6' },
-  { id: 'labs',       label: 'Labs',         icon: <IconLabs />,       badge: 'M7', shortcut: 'Ctrl+7' },
+  { id: 'command',    label: 'Command',      icon: <IconCommand />,    shortcut: 'Ctrl+1' },
+  { id: 'workspaces', label: 'Workspaces',   icon: <IconWorkspaces />, shortcut: 'Ctrl+2' },
+  { id: 'research',   label: 'Research',     icon: <IconResearch />,   shortcut: 'Ctrl+3' },
+  { id: 'studio',     label: 'Studio',       icon: <IconStudio />,     shortcut: 'Ctrl+4' },
+  { id: 'developer',  label: 'Developer',    icon: <IconDeveloper />,  shortcut: 'Ctrl+5' },
+  { id: 'memory',     label: 'Memory',       icon: <IconMemory />,     shortcut: 'Ctrl+6' },
+  { id: 'labs',       label: 'Labs',         icon: <IconLabs />,       shortcut: 'Ctrl+7' },
 ];
 
 interface RailProps {

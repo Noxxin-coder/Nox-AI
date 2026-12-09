@@ -34,6 +34,14 @@ fn main() {
 
             build_tray(app.handle())?;
 
+            let app_handle = app.handle().clone();
+            if let Some(state) = app_handle.try_state::<SidecarState>() {
+                *state.starting.lock().unwrap() = true;
+            }
+            std::thread::spawn(move || {
+                sidecar::auto_start_sidecar(&app_handle);
+            });
+
             Ok(())
         });
 

@@ -1,7 +1,9 @@
 import { describe, expect, it, beforeAll, afterAll } from 'vitest';
-import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync, readdirSync, statSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync, readdirSync, statSync, cpSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { execSync } from 'node:child_process';
+import { execSync, spawn } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import net from 'node:net';
 
 const ROOT = resolve(__dirname, '..', '..');
 const SCRIPTS_DIR = join(ROOT, 'scripts');
@@ -125,8 +127,12 @@ describe('Release Packaging Verification', () => {
       const bundledNode = join(targetDir, 'runtime', exeName);
       expect(existsSync(bundledNode)).toBe(true);
 
+      const sidecarPkg = JSON.parse(readFileSync(join(targetDir, 'package.json'), 'utf8'));
+      expect(sidecarPkg.private).toBe(true);
+      expect(sidecarPkg.type).toBeUndefined();
+
       const manifest = JSON.parse(readFileSync(join(targetDir, 'sidecar-manifest.json'), 'utf8'));
-      expect(manifest.appVersion).toBe('2.1.0');
+      expect(manifest.appVersion).toBe('2.1.2');
       expect(manifest.bundledNode).toBe(true);
       expect(manifest.bundledNodeRuntime).toBe(`runtime/${exeName}`);
     });
@@ -146,6 +152,108 @@ describe('Release Packaging Verification', () => {
       }
       expect(count).toBe(10);
     });
+
+    it('boots staged bundled-Node sidecar completely isolated outside the repo and serves /healthz + /readyz', async () => {
+      const stagedSrc = join(ROOT, 'desktop', 'src-tauri', 'resources', 'sidecar');
+      const isolatedBase = join(tmpdir(), `nox-installed-bundle-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`);
+      const isolatedSidecar = join(isolatedBase, 'resources', 'sidecar');
+      const isolatedDataDir = join(isolatedBase, 'appdata', 'data');
+      mkdirSync(isolatedSidecar, { recursive: true });
+      mkdirSync(isolatedDataDir, { recursive: true });
+      cpSync(stagedSrc, isolatedSidecar, { recursive: true });
+
+      const exeName = process.platform === 'win32' ? 'node.exe' : 'node';
+      const nodeBin = join(isolatedSidecar, 'runtime', exeName);
+      const entryJs = join(isolatedSidecar, 'dist', 'src', 'sidecar.js');
+      const skillsDir = join(isolatedSidecar, 'skills');
+      expect(existsSync(nodeBin)).toBe(true);
+      expect(existsSync(entryJs)).toBe(true);
+
+      const port = await new Promise<number>((resolvePort, rejectPort) => {
+        const srv = net.createServer();
+        srv.once('error', rejectPort);
+        srv.listen(0, '127.0.0.1', () => {
+          const addr = srv.address();
+          if (!addr || typeof addr === 'string') {
+            srv.close();
+            rejectPort(new Error('Failed to bind ephemeral port'));
+            return;
+          }
+          const assigned = addr.port;
+          srv.close(() => resolvePort(assigned));
+        });
+      });
+
+      const token = 'isolated-bundle-smoke-token';
+      const child = spawn(nodeBin, [entryJs], {
+        cwd: isolatedSidecar,
+        env: {
+          ...process.env,
+          NOX_HOST: '127.0.0.1',
+          NOX_PORT: String(port),
+          NOX_AUTH_MODE: 'token',
+          NOX_API_TOKENS: `${token}:desktop`,
+          NOX_ADMIN_TOKENS: 'isolated-admin:desktop_admin',
+          NOX_DATA_DIR: isolatedDataDir,
+          NOX_SKILLS_DIR: skillsDir,
+          NOX_SIDECAR_STDIN_SHUTDOWN: '1',
+        },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+
+      let stderrLog = '';
+      child.stderr?.on('data', (chunk: Buffer) => {
+        stderrLog += chunk.toString('utf8');
+      });
+
+      const exitPromise = new Promise<number | null>((resolveExit) => {
+        child.once('close', (code) => resolveExit(code));
+      });
+
+      try {
+        let healthOk = false;
+        let readyPayload: { ready?: boolean; skillsLoaded?: number; modulesReady?: number } | null = null;
+        const deadline = Date.now() + 15_000;
+        while (Date.now() < deadline) {
+          if (child.exitCode !== null) {
+            throw new Error(`Isolated sidecar exited prematurely with code ${child.exitCode}: ${stderrLog}`);
+          }
+          try {
+            const hRes = await fetch(`http://127.0.0.1:${port}/healthz`);
+            if (hRes.ok) healthOk = true;
+            const rRes = await fetch(`http://127.0.0.1:${port}/readyz`, {
+              headers: { Authorization: `Bearer ${token}` },
+            });
+            if (rRes.ok) {
+              readyPayload = (await rRes.json()) as { ready?: boolean; skillsLoaded?: number; modulesReady?: number };
+              if (readyPayload.ready) break;
+            }
+          } catch {
+            // Sidecar still starting
+          }
+          await new Promise((r) => setTimeout(r, 150));
+        }
+
+        expect(healthOk, `stderr: ${stderrLog}`).toBe(true);
+        expect(readyPayload?.ready, `stderr: ${stderrLog}`).toBe(true);
+        expect(readyPayload?.skillsLoaded).toBe(10);
+
+        child.stdin?.end();
+        const exitCode = await Promise.race([
+          exitPromise,
+          new Promise<number | null>((_, reject) =>
+            setTimeout(() => reject(new Error('Isolated sidecar did not exit on stdin EOF within 8s')), 8000),
+          ),
+        ]);
+        expect(exitCode).toBe(0);
+      } finally {
+        if (child.exitCode === null) {
+          child.kill('SIGKILL');
+          await Promise.race([exitPromise, new Promise((r) => setTimeout(r, 1000))]);
+        }
+        rmSync(isolatedBase, { recursive: true, force: true });
+      }
+    }, 25_000);
   });
 
   describe('tauri.conf.json Bundle Configuration', () => {
@@ -157,7 +265,7 @@ describe('Release Packaging Verification', () => {
 
     it('has correct product metadata', () => {
       expect(tauriConf.productName).toBe('NOXXIN AI');
-      expect(tauriConf.version).toBe('2.1.0');
+      expect(tauriConf.version).toBe('2.1.2');
       expect(tauriConf.identifier).toBe('com.noxxin.ai');
       expect(tauriConf.tauri).toBeUndefined();
     });

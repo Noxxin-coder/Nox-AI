@@ -57,7 +57,8 @@ export function TopBar({
           modulesReady: r.data.modulesReady,
         });
       }
-      timer = setTimeout(poll, 3000);
+      const nextDelay = r.ok && r.data.state === 'starting' ? 600 : 3000;
+      timer = setTimeout(poll, nextDelay);
     }
     void poll();
     return () => clearTimeout(timer);
@@ -128,7 +129,20 @@ export function TopBar({
 
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: 'var(--text-muted)' }}>
-          <span className="status-dot" style={{ background: sidecar?.state === 'healthy' ? 'var(--success)' : 'var(--text-muted)' }} aria-hidden="true" />
+          <span
+            className="status-dot"
+            style={{
+              background:
+                sidecar?.state === 'healthy'
+                  ? 'var(--success)'
+                  : sidecar?.state === 'starting' || sidecar?.state === 'degraded'
+                    ? 'var(--warning)'
+                    : sidecar?.state === 'error'
+                      ? 'var(--error)'
+                      : 'var(--text-muted)',
+            }}
+            aria-hidden="true"
+          />
           <span style={{ whiteSpace: 'nowrap' }}>{sidecar?.state ?? 'stopped'}</span>
           {sidecar?.port && <span>: {sidecar.port}</span>}
         </div>
